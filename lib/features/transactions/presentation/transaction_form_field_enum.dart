@@ -38,6 +38,7 @@ enum TransactionFormField {
     },
     GPNetworkFailure() ||
     GPTimeoutFailure() ||
+    GPServerFailure() ||
     GPAuthenticationFailure() ||
     GPAuthorizationFailure() ||
     GPRateLimitedFailure() ||

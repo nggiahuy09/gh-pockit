@@ -5,6 +5,7 @@ abstract class GPLocaleBaseError {
 
   String get network;
   String get timeout;
+  String get server;
   String get authentication;
   String get authorization;
   String get rateLimited;

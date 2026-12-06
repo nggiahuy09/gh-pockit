@@ -29,6 +29,7 @@ enum AuthFormField {
     },
     GPNetworkFailure() ||
     GPTimeoutFailure() ||
+    GPServerFailure() ||
     GPAuthenticationFailure() ||
     GPAuthorizationFailure() ||
     GPRateLimitedFailure() ||

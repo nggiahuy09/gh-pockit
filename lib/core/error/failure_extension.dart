@@ -8,6 +8,7 @@ extension GPFailureExtension on GPFailure {
     return switch (this) {
       GPNetworkFailure() => errorLocale.network,
       GPTimeoutFailure() => errorLocale.timeout,
+      GPServerFailure() => errorLocale.server,
       GPAuthenticationFailure() => errorLocale.authentication,
       GPAuthorizationFailure() => errorLocale.authorization,
       GPRateLimitedFailure() => errorLocale.rateLimited,

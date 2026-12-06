@@ -12,6 +12,7 @@ import 'package:ghpockit/features/transactions/domain/entities/transaction_entit
 const allFailures = <GPFailure>[
   GPNetworkFailure(),
   GPTimeoutFailure(),
+  GPServerFailure(),
   GPAuthenticationFailure(),
   GPAuthorizationFailure(),
   GPRateLimitedFailure(),

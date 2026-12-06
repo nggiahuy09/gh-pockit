@@ -31,6 +31,7 @@ enum AccountFormField {
     },
     GPNetworkFailure() ||
     GPTimeoutFailure() ||
+    GPServerFailure() ||
     GPAuthenticationFailure() ||
     GPAuthorizationFailure() ||
     GPRateLimitedFailure() ||
