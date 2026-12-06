@@ -18,6 +18,9 @@ Amended 2026-11-27 (W13 T5): every write path queues its mutation in its own tra
 Amended 2026-11-27 (W13 T6): the invariant is tested, and each entity's mutations leave the queue in order; v6 gains a third index. See
 _Amended — T6_.
 
+Amended 2026-11-28 (W14 T4): the queue gains `acknowledge` and `entityIdsAwaitingCreate`, and a write queued while its entity is in
+flight is rebased on the answer. See _Amended — W14 T4_.
+
 ## Context
 
 - Golden rule 3 puts the entity write and its mutation in one transaction, so the outbox lives in the same database (ADR-0001).
@@ -214,6 +217,7 @@ This carries out decisions A, B, C and E of the W13 plan (locked on 2026-11-25).
    - nothing to queue: a transaction already `synced` stays out.
 
    It is not a migration step: it needs the owner and the payload mappers, and a step may use only `schema.*` (ADR-0029).
+
 4. **Seeds are pushed** (decision C). `CategoryDao.insertMissing` now returns the ids it wrote, and `CategorySeeder` queues a `create`
    for each one when the owner is an account.
 5. **"Unsynced" means the outbox** (decision B). `countUnsynced` counts distinct entities with a mutation, in any state, except a
@@ -253,6 +257,7 @@ The invariant is tested, without a code change:
 > An entity that exists here and needs sync has a mutation, and the newest one carries the row as it is now.
 
 **1. `outbox_invariant_test.dart`: a random walk, checked at every step.**
+
 - Three seeded walks of 300 steps each mix every write path and what a push does to the queue: send, acknowledge, retry, fail, and a
   relaunch that resets orphans.
 - After every step, the test checks that:
@@ -263,6 +268,7 @@ The invariant is tested, without a code change:
 - The walk asserts it reached all 15 actions.
 
 **2. `outbox_crash_test.dart`: a crash between the mutation and the commit keeps neither.**
+
 - The setup:
   - a queue double inserts for real, then throws, which is the last thing inside each write's transaction;
   - on all 12 write paths, the seeder and the claim, the six tables are compared row for row, before and after.
@@ -274,6 +280,7 @@ The invariant is tested, without a code change:
 **Found, and decided the same day (you chose the queue):** the invariant holds only if an entity's mutations are sent in order. A queue
 that hands out any ready mutation can send a newer one while an older one of the same entity waits in backoff. The newer one is then
 acknowledged and deleted, and the stale one is left behind:
+
 - either it lands later and overwrites the newer change,
 - or, if the server already applied it, the newer one comes back as a conflict.
 
@@ -320,3 +327,18 @@ only `created_at, id`.
     seeder skips a row it cannot find;
   - the sign-out wipe re-checks the outbox in its own transaction (ADR-0042, _Amended_);
   - the test helper `syncQueueOn` refuses a second, different clock.
+
+## Amended — W14 T4 (2026-11-28)
+
+The engine (ADR-0047) needs two things from the queue the contract above did not give it.
+
+- **`acknowledge(id, serverVersion, serverUpdatedAt)`** settles an `applied` answer in one transaction: it deletes the mutation, writes
+  `serverVersion` on the row, and, when nothing else of that entity is queued, `serverUpdatedAt` and `synced`. Like the other settling
+  methods it touches only a mutation in flight. It writes entity tables from `core/sync/`, which already owns the database; the
+  transaction table's `synced` value is copied as a constant and pinned to `TransactionDao.syncedSyncStatus` by a test.
+- **A later write is rebased** (`GPSyncMutation.rebasedOn`): its payload's `version` becomes `serverVersion`. Allowed only on an
+  unattempted mutation, for the reason folding is (§4), and only one can exist: the entity's oldest is the only one ever sent, and the
+  partial unique index allows one unsent.
+- **`entityIdsAwaitingCreate(type)`**: the entities of a type whose `create` is still queued, in any state, so a child can wait behind
+  its parent.
+- The DAOs still never write `version`; only `acknowledge` does, and the pull will (W15).

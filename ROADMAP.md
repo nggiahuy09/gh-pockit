@@ -1801,14 +1801,14 @@ created_at`; `isUnattempted`; `coalescedWith(operation, payload)` giữ id / key
 
 ## W14 · 07–13/12 🔴 Push
 
-| Ngày | Task                                                                                                                                                                                                                                                                                                                                             |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| T2   | `SyncRemoteDataSource.push(mutation)` qua Supabase RPC hoặc Edge Function ✅ Done (28/11, làm sớm) — `GPSyncRemoteDataSource.push(List)`: một RPC `push_mutations` mỗi lô, mỗi mutation đúng một câu trả lời `applied` / `conflict` / `rejected`, câu trả lời lạ bị từ chối cả lô, không retry, timeout 30 s; ADR-0046; chi tiết ở _W14 T2_ dưới |
-| T3   | Server-side upsert function nhận `baseVersion`, trả `applied` / `conflict` ✅ Done (28/11, làm sớm, chỉ local) — `public.push_mutations(jsonb)`: `create` chèn-nếu-chưa-có rồi rơi về update theo `payload.version`, update chỉ ghi cột `toPatch`, savepoint mỗi mutation, lỗi lớp 22 / 23 → `rejected` theo tên, tối đa 64; 34 pgTAP + chạy thật qua client; amendment ADR-0046; chi tiết ở _W14 T3_ dưới |
-| T4   | `SyncEngine.synchronize()` v0: chỉ push, xử lý result, xoá mutation khi thành công — xoá mutation + set `sync_status = 'synced'` trong cùng transaction (ADR-0009)                                                                                                                                                                               |
-| T5   | Phân loại lỗi: retryable vs non-retryable, map sang `Failure`                                                                                                                                                                                                                                                                                    |
-| T6   | Test push với fake remote: success / network error / 4xx                                                                                                                                                                                                                                                                                         |
-| Flex | Manual test: tắt mạng → tạo 3 transaction → bật mạng → bấm sync → check bảng Supabase                                                                                                                                                                                                                                                            |
+| Ngày | Task                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T2   | `SyncRemoteDataSource.push(mutation)` qua Supabase RPC hoặc Edge Function ✅ Done (28/11, làm sớm) — `GPSyncRemoteDataSource.push(List)`: một RPC `push_mutations` mỗi lô, mỗi mutation đúng một câu trả lời `applied` / `conflict` / `rejected`, câu trả lời lạ bị từ chối cả lô, không retry, timeout 30 s; ADR-0046; chi tiết ở _W14 T2_ dưới                                                                                                                                             |
+| T3   | Server-side upsert function nhận `baseVersion`, trả `applied` / `conflict` ✅ Done (28/11, làm sớm, đã lên dev) — `public.push_mutations(jsonb)`: `create` chèn-nếu-chưa-có rồi rơi về update theo `payload.version`, update chỉ ghi cột `toPatch`, savepoint mỗi mutation, lỗi lớp 22 / 23 → `rejected` theo tên, tối đa 64; 34 pgTAP + chạy thật qua client; amendment ADR-0046; chi tiết ở _W14 T3_ dưới                                                                                  |
+| T4   | `SyncEngine.synchronize()` v0: chỉ push, xử lý result, xoá mutation khi thành công — xoá mutation + set `sync_status = 'synced'` trong cùng transaction (ADR-0009) ✅ Done (28/11, làm sớm) — `GPSyncEngine`: lô ≤ 64 tới khi hết thứ gửi được; `applied` → `acknowledge` (xoá mutation + version / stamp / `synced` cùng transaction), ghi trong lúc bay thì rebase; không trả lời → hẹn 30 s và dừng; con chờ `create` của cha; `resetOrphans` lần đầu; ADR-0047; chi tiết ở _W14 T4_ dưới |
+| T5   | Phân loại lỗi: retryable vs non-retryable, map sang `Failure`                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| T6   | Test push với fake remote: success / network error / 4xx                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Flex | Manual test: tắt mạng → tạo 3 transaction → bật mạng → bấm sync → check bảng Supabase                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 > **Mang sang từ W13 T6 (27/11, bạn chốt để W14):**
 >
@@ -1852,7 +1852,7 @@ created_at`; `isUnattempted`; `coalescedWith(operation, payload)` giữ id / key
       `version` không phải số, `delete` không có `deleted_at`), `owner_mismatch` — từ chối chứ không ghi đè owner.
 - [x] **`create` chèn-nếu-chưa-có** (`on conflict (owner_id, id) do nothing`); có rồi (seed máy khác đẩy trước, hoặc lần thử trước mất câu trả lời)
       thì đi tiếp như update với base `payload.version`: dòng chưa đổi → `applied`, dòng đã đổi → `conflict`. **Update / delete:** `where version =
-      base`, chỉ ghi cột `toPatch` → cột cố định giữ giá trị server (seed giữ `created_at` của máy đầu). Không dòng nào → `conflict` + `remote`
+    base`, chỉ ghi cột `toPatch` → cột cố định giữ giá trị server (seed giữ `created_at` của máy đầu). Không dòng nào → `conflict` + `remote`
       nếu caller có dòng đó, không thì `not_found` (kể cả id của owner khác).
 - [x] **Savepoint mỗi mutation:** lớp 23 → tên constraint, hoặc `<bảng>_<cột>_not_null`; lớp 22 → `invalid_payload`. Chỉ mutation đó rollback.
 - [x] Cùng một phép kiểm version cho mọi entity — LWW / server-wins của §7 là cách client xử lý `conflict` (W16).
@@ -1861,9 +1861,36 @@ created_at`; `isUnattempted`; `coalescedWith(operation, payload)` giữ id / key
 - [x] **Chạy thật một lần** trên stack local (`supabase start`) qua `GPSupabaseSyncRemoteDataSource` với user local mới đăng ký: 2 create
       `applied`, transfer thiếu đích → `transactions_destination_iff_transfer`; update → v2, update tiếp ở v1 → `conflict` có `name = Pocket`;
       đăng xuất → `42501`. Không giữ thành test (CI không có stack cho `flutter test`).
-- **Chưa làm:** đẩy migration lên `pockit-dev` (`supabase db push --remote`) — đẩy rồi thì đóng băng, đợi bạn duyệt.
+- [x] **Lên dev (28/11, bạn chạy):** `supabase db push --remote` thành công — từ giờ migration này đóng băng. Lần đầu CLI 3.0 hỏng ở role đăng nhập
+      tạm (`cli_login_postgres`, pooler báo `EAUTHQUERY invalid secret format`); vòng qua bằng `SUPABASE_DB_PASSWORD`.
 - **Cho T4:** trước W18 (`processed_mutations`), `update` gửi lại sau khi lần đầu đã tới server sẽ `conflict` với chính nó (base đã tăng);
   `create` gửi lại thì `applied` lần nữa. Engine nên coi `conflict` mà `remote` khớp payload là đã áp dụng — hoặc để W18.
+
+### W14 T4 — engine v0, chỉ push (28/11, làm sớm, ADR-0047, amendment ADR-0044)
+
+- [x] **`GPSyncEngine.synchronize(reason)`** (`core/sync/`, chỉ đăng ký khi config remote): lô tối đa 64 tới khi hàng đợi hết thứ gửi được, trả
+      `GPSyncReport` (chỉ số đếm). Gọi lần hai khi đang chạy → nhận future đang chạy. Lần đầu trong process: `resetOrphans` trước lần push đầu
+      (mang từ W13).
+- [x] **Mỗi câu trả lời settle mutation của nó:**
+  - `applied` → `acknowledge` — **một transaction**: xoá mutation, dòng nhận `serverVersion`; nếu entity không còn gì trong hàng đợi thì
+    thêm `serverUpdatedAt` và `synced`;
+  - `conflict` → `markConflict` (`version_conflict`), dòng giữ version cũ (W16 quyết cách giải);
+  - `rejected` → `markFailed` với code của server.
+- [x] **Ghi trong lúc entity đang bay → rebase:** payload của nó còn base cũ, gửi nguyên sẽ conflict với chính máy mình. `acknowledge` đổi
+      `version` của nó thành `serverVersion` — an toàn vì nó chưa từng gửi. Dòng giữ `updated_at` của mình, vẫn `pending`.
+- [x] **Không có câu trả lời** (`Exception`): cả lô hẹn lại 30 s, `push_failed`, giữ key, dừng chu kỳ. `Error` là bug → ném ra, lô nằm
+      `processing` tới lần mở app sau. Phân loại lỗi là T5, backoff là W19.
+- [x] **Con chờ cha (câu hỏi mở W13 — tôi chọn "giữ con lại", không chọn "dừng ở lỗi đầu tiên"):** giao dịch có account / category còn
+      `create` trong hàng đợi chỉ vào lô **sau** `create` đó, không thì bị giữ (vẫn `pending`, đếm trong report). Con đến hạn trước cha thì
+      để lượt hai, gửi sau cha nếu cha vào lô. `update` của cha không giữ con. Lần đọc sau vượt qua số con bị giữ; quá 512 thì dừng.
+      _Bạn muốn đổi thì nói — đảo lại chỉ đụng `_takeBatch`._
+- [x] Queue thêm `acknowledge`, `entityIdsAwaitingCreate`; `GPSyncMutation.rebasedOn`. `synced` là hằng copy, test ghim với `TransactionDao`.
+- [x] Test (+15): engine 15 (DB thật trong bộ nhớ, repository thật, `FakeSyncRemote` — server thu nhỏ có version, insert-if-absent, FK), DI +1
+      assertion ×2. **Có cắn:** cho mọi con đi → test giữ con đỏ; bỏ rebase → 2 đỏ; bỏ `synced` → 1 đỏ. Test đầu tiên của bản "ghi trong lúc
+      bay" dùng `create` (server trả v1 = base cũ) nên không bắt được thiếu rebase — đổi sang `update`. Format / analyze sạch; 1414 xanh + 1 skip.
+- **Hệ quả cần biết:** form sửa để mở qua một lần sync → lưu sẽ báo conflict (banner cũ), vì version local giờ đổi theo server.
+- **Chưa:** chưa có trigger nào gọi engine — nối nút sync / `appStarted` / `mutationCreated` là Flex. Dòng server của conflict chưa lưu
+  (W16). `update` gửi lại sau khi mất câu trả lời vẫn conflict với chính nó tới W18.
 
 ## W15 · 14–20/12 🔴 Pull
 
