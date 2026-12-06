@@ -1806,7 +1806,7 @@ created_at`; `isUnattempted`; `coalescedWith(operation, payload)` giữ id / key
 | T2   | `SyncRemoteDataSource.push(mutation)` qua Supabase RPC hoặc Edge Function ✅ Done (28/11, làm sớm) — `GPSyncRemoteDataSource.push(List)`: một RPC `push_mutations` mỗi lô, mỗi mutation đúng một câu trả lời `applied` / `conflict` / `rejected`, câu trả lời lạ bị từ chối cả lô, không retry, timeout 30 s; ADR-0046; chi tiết ở _W14 T2_ dưới                                                                                                                                             |
 | T3   | Server-side upsert function nhận `baseVersion`, trả `applied` / `conflict` ✅ Done (28/11, làm sớm, đã lên dev) — `public.push_mutations(jsonb)`: `create` chèn-nếu-chưa-có rồi rơi về update theo `payload.version`, update chỉ ghi cột `toPatch`, savepoint mỗi mutation, lỗi lớp 22 / 23 → `rejected` theo tên, tối đa 64; 34 pgTAP + chạy thật qua client; amendment ADR-0046; chi tiết ở _W14 T3_ dưới                                                                                  |
 | T4   | `SyncEngine.synchronize()` v0: chỉ push, xử lý result, xoá mutation khi thành công — xoá mutation + set `sync_status = 'synced'` trong cùng transaction (ADR-0009) ✅ Done (28/11, làm sớm) — `GPSyncEngine`: lô ≤ 64 tới khi hết thứ gửi được; `applied` → `acknowledge` (xoá mutation + version / stamp / `synced` cùng transaction), ghi trong lúc bay thì rebase; không trả lời → hẹn 30 s và dừng; con chờ `create` của cha; `resetOrphans` lần đầu; ADR-0047; chi tiết ở _W14 T4_ dưới |
-| T5   | Phân loại lỗi: retryable vs non-retryable, map sang `Failure`                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| T5   | Phân loại lỗi: retryable vs non-retryable, map sang `Failure` ✅ Done (06/12) — `classifyPushError`: `retryable` (mạng, timeout, 5xx, 429, deadlock → 30 s), `unauthenticated` (401, JWT, `42501` → đến hạn ngay), `refused` (4xx khác, câu trả lời hỏng → 30 phút); **không bao giờ fail cả lô**; `GPSyncReport.failure`, thêm `GPServerFailure`; ADR-0048; chi tiết ở _W14 T5_ dưới |
 | T6   | Test push với fake remote: success / network error / 4xx                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Flex | Manual test: tắt mạng → tạo 3 transaction → bật mạng → bấm sync → check bảng Supabase                                                                                                                                                                                                                                                                                                                                                                                                        |
 
@@ -1891,6 +1891,25 @@ created_at`; `isUnattempted`; `coalescedWith(operation, payload)` giữ id / key
 - **Hệ quả cần biết:** form sửa để mở qua một lần sync → lưu sẽ báo conflict (banner cũ), vì version local giờ đổi theo server.
 - **Chưa:** chưa có trigger nào gọi engine — nối nút sync / `appStarted` / `mutationCreated` là Flex. Dòng server của conflict chưa lưu
   (W16). `update` gửi lại sau khi mất câu trả lời vẫn conflict với chính nó tới W18.
+
+### W14 T5 — phân loại lỗi push (06/12, ADR-0048, amendment ADR-0047)
+
+- [x] **`classifyPushError(Exception)` → `GPSyncPushError(kind, failure, code)`** ở `core/sync/sync_push_error.dart`. postgrest chỉ giữ HTTP
+      status khi body không có code riêng → đọc code PostgREST / SQLSTATE trước, status sau. SQLSTATE chỉ khớp theo lớp khi đủ 5 ký tự,
+      không thì 400–404 thành lớp 40.
+  - `retryable`: `TimeoutException`, `IOException`, 5xx, 429, `PGRST000`–`003`, lớp 08 / 40 / 53, `55P03`, `57P0x`, `57014`, lỗi lạ;
+  - `unauthenticated`: 401, `PGRST301`–`303`, `42501` (anon không có EXECUTE);
+  - `refused`: 403, 4xx / PGRST khác, `22023` / `54000` của hàm, `GPMalformedPushResponse`, `FormatException`.
+- [x] **Lỗi cấp lô không settle mutation nào** (bạn chốt 06/12, ngược bảng §6.5 "400 / 403 → dead letter"): bảng đó viết cho một request mỗi
+      mutation; ở đây dữ liệu hỏng đã về dạng `rejected` từng mutation. Cả lô về `pending`, giữ key, dừng chu kỳ; chỉ khác hạn: 30 s /
+      ngay / 30 phút. Deploy hỏng thì giữ hàng đợi chứ không dead-letter cả hàng đợi.
+- [x] `GPSyncReport.failure` (null khi chạy hết việc), cho nút sync ở Flex. `GPServerFailure` mới — 5xx không phải "không có mạng"; chuỗi
+      EN + VI. Log: code lưu + code server hoặc tên kiểu, không bao giờ message (message constraint có thể chứa dòng).
+- [x] Test (+37): classifier 32 case + 2 log code, engine 4 (mỗi kind một test, log không lộ message), `failure_test` +1. **Có cắn:** bỏ
+      kiểm 5 ký tự → 4 đỏ; một delay cho cả ba kind → 2 đỏ. Format / analyze sạch; 1451 xanh + 1 skip.
+- **Còn / cho sau:** `http.ClientException` trần (mất kết nối giữa câu trả lời) vẫn retry nhưng thành `GPUnknownFailure` — `http` là dev
+  dependency nên `lib/` không gọi tên được; lỗi socket vẫn là `GPNetworkFailure`. Refresh rồi gửi lại một lần khi 401 và `Retry-After`
+  của 429: W19.
 
 ## W15 · 14–20/12 🔴 Pull
 

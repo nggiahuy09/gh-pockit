@@ -71,3 +71,8 @@ while its parent (an account or category `create`) waits out a retry delay (ADR-
   parent; a child sent when only the parent's update waits; conflict and rejection; orphans reset once; one flight for two triggers;
   100 mutations in batches of 64 and 36.
 - They bite: with every child let through, the held test fails; without the rebase, two fail; without `synced`, the first fails.
+
+## Amended — W14 T5 (2026-12-06)
+
+§4 is superseded by ADR-0048: a thrown push is classified as `retryable` (30 s), `unauthenticated` (due at once) or `refused` (30 min),
+stored under its own code instead of `push_failed`, and never fails its batch. `GPSyncReport` carries the failure that stopped the cycle.
