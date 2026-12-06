@@ -223,6 +223,13 @@ final class _CrashingQueue implements GPSyncQueueRepository {
   Future<void> complete(String id) => _inner.complete(id);
 
   @override
+  Future<void> acknowledge(String id, {required int serverVersion, required DateTime serverUpdatedAt}) =>
+      _inner.acknowledge(id, serverVersion: serverVersion, serverUpdatedAt: serverUpdatedAt);
+
+  @override
+  Future<Set<String>> entityIdsAwaitingCreate(GPSyncEntityType entityType) => _inner.entityIdsAwaitingCreate(entityType);
+
+  @override
   Future<void> scheduleRetry(String id, {required DateTime nextAttemptAt, required String errorCode}) =>
       _inner.scheduleRetry(id, nextAttemptAt: nextAttemptAt, errorCode: errorCode);
 

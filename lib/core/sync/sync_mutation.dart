@@ -106,6 +106,26 @@ final class GPSyncMutation with Equatable implements GPLoggable {
     );
   }
 
+  /// This mutation on top of the server's [serverVersion], after the entity's earlier mutation was applied (ADR-0044, Amended — W14 T4):
+  /// its payload still carries the base that earlier one was sent with, which the server has moved past.
+  GPSyncMutation rebasedOn(int serverVersion) {
+    // As for [coalescedWith]: once sent, the server may hold this key's answer for the payload it carried.
+    if (!isUnattempted) throw StateError('mutation $id was already attempted');
+
+    return GPSyncMutation(
+      id: id,
+      entityType: entityType,
+      entityId: entityId,
+      operation: operation,
+      payload: {...payload, 'version': serverVersion},
+      idempotencyKey: idempotencyKey,
+      createdAt: createdAt,
+      attemptCount: attemptCount,
+      nextAttemptAt: nextAttemptAt,
+      status: status,
+    );
+  }
+
   /// No [payload]: it holds amounts and notes (golden rule 9).
   @override
   Map<String, Object?> toLog() => {

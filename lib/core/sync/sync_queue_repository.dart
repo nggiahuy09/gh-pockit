@@ -28,6 +28,14 @@ abstract interface class GPSyncQueueRepository {
   /// The server applied it: the mutation is deleted (golden rule 6).
   Future<void> complete(String id);
 
+  /// [complete] for an answered push, in one transaction with what the answer changes locally (ADR-0009, ADR-0044): the entity's row takes
+  /// [serverVersion], and, when nothing else of it is queued, [serverUpdatedAt] and `synced`. A later write still queued is rebased onto
+  /// [serverVersion] instead. Only a mutation in flight is settled.
+  Future<void> acknowledge(String id, {required int serverVersion, required DateTime serverUpdatedAt});
+
+  /// Entities of [entityType] whose `create` is still queued, in any state: the server may not have the row yet.
+  Future<Set<String>> entityIdsAwaitingCreate(GPSyncEntityType entityType);
+
   /// Back to pending, due at [nextAttemptAt]; the attempt was already counted by [markSending].
   Future<void> scheduleRetry(String id, {required DateTime nextAttemptAt, required String errorCode});
 

@@ -55,6 +55,9 @@ SELECT EXISTS (
 
   static const defaultReadyLimit = 50;
 
+  /// `TransactionDao.syncedSyncStatus`, which core cannot import; a test pins the two together.
+  static const syncedSyncStatus = 'synced';
+
   $SyncMutationsTableTable get _table => _database.syncMutationsTable;
 
   @override
@@ -165,6 +168,64 @@ SELECT EXISTS (
 
   @override
   Future<void> complete(String id) => (_database.delete(_table)..where((t) => t.id.equals(id))).go();
+
+  @override
+  Future<void> acknowledge(String id, {required int serverVersion, required DateTime serverUpdatedAt}) {
+    return _database.transaction(() async {
+      final row = await (_database.select(_table)..where((t) => t.id.equals(id) & t.status.equals(GPSyncMutationStatus.processing.storageValue))).getSingleOrNull();
+      if (row == null) return;
+
+      await (_database.delete(_table)..where((t) => t.id.equals(id))).go();
+      final entityType = GPSyncEntityType.fromStorage(row.entityType);
+      // A row this build reads was marked failed before it could be sent, so a sent one always maps.
+      if (entityType == null) return;
+
+      // At most one: only the entity's oldest mutation is ever sent, and it stays unattempted until this one leaves (ADR-0044).
+      final later = await _database
+          .customSelect(unattemptedSql, variables: [Variable.withString(row.entityType), Variable.withString(row.entityId)], readsFrom: {_table})
+          .getSingleOrNull();
+      if (later != null) {
+        switch (_table.map(later.data).toDomain()) {
+          case GPMappedSyncMutation(:final mutation):
+            await (_database.update(_table)..where((t) => t.id.equals(mutation.id))).write(mutation.rebasedOn(serverVersion).toFoldPatch());
+          case GPUnmappableSyncMutationRow(:final reason):
+            await _markUnreadable(later.read<String>('id'), reason);
+        }
+      }
+
+      // The row keeps its own updated_at while a later local write waits: that write is newer than the stamp answering this one.
+      final settled = later == null;
+      final stampedAt = serverUpdatedAt.millisecondsSinceEpoch;
+      switch (entityType) {
+        case GPSyncEntityType.account:
+          await (_database.update(_database.accountsTable)..where((t) => t.id.equals(row.entityId))).write(
+            AccountsTableCompanion(version: Value(serverVersion), updatedAt: settled ? Value(stampedAt) : const Value.absent()),
+          );
+        case GPSyncEntityType.category:
+          await (_database.update(_database.categoriesTable)..where((t) => t.id.equals(row.entityId))).write(
+            CategoriesTableCompanion(version: Value(serverVersion), updatedAt: settled ? Value(stampedAt) : const Value.absent()),
+          );
+        case GPSyncEntityType.transaction:
+          await (_database.update(_database.transactionsTable)..where((t) => t.id.equals(row.entityId))).write(
+            TransactionsTableCompanion(
+              version: Value(serverVersion),
+              updatedAt: settled ? Value(stampedAt) : const Value.absent(),
+              syncStatus: settled ? const Value(syncedSyncStatus) : const Value.absent(),
+            ),
+          );
+      }
+    });
+  }
+
+  @override
+  Future<Set<String>> entityIdsAwaitingCreate(GPSyncEntityType entityType) async {
+    final rows =
+        await (_database.selectOnly(_table, distinct: true)
+              ..addColumns([_table.entityId])
+              ..where(_table.entityType.equals(entityType.storageValue) & _table.operation.equals(GPSyncOperation.create.storageValue)))
+            .get();
+    return {for (final row in rows) row.read(_table.entityId)!};
+  }
 
   @override
   Future<void> scheduleRetry(String id, {required DateTime nextAttemptAt, required String errorCode}) => _settleInFlight(
