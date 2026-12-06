@@ -238,13 +238,44 @@ void main() {
 
       final held = await engine.synchronize(GPSyncReason.mutationCreated);
 
-      expect(held, const GPSyncReport(held: 1));
+      expect(held, const GPSyncReport(), reason: 'the queue does not return a child whose parent cannot go');
       expect(remote.batches, hasLength(1), reason: 'nothing was sent: the server would refuse the child for good');
       expect((await queued()).every((row) => row.status == 'pending'), isTrue);
 
       clock.advance(const Duration(seconds: 30));
       expect(await engine.synchronize(GPSyncReason.manualRefresh), const GPSyncReport(applied: 2));
       expect(remote.batches.last.map((m) => m.entityId), [account.id, expense.id]);
+    });
+
+    test('a parent refused for good holds only its own children, however many: everything else still goes', () async {
+      final account = await createAccount('A');
+      final created = (await queued()).single;
+      remote.answerFor[created.id] = GPSyncPushRejected(mutationId: created.id, code: 'accounts_name_not_blank');
+      await engine.synchronize(GPSyncReason.manualRefresh);
+      for (var i = 0; i < maxPushBatchSize + 1; i++) {
+        await createExpense(account.id);
+      }
+      final other = await createAccount('B');
+
+      expect(await engine.synchronize(GPSyncReason.manualRefresh), const GPSyncReport(applied: 1));
+      expect(remote.batches.last.single.entityId, other.id);
+    });
+
+    test('a due parent behind more children than one window is found by reading deeper, then sent before them', () async {
+      final account = await createAccount();
+      remote.failNext = const SocketException('offline');
+      await engine.synchronize(GPSyncReason.appStarted);
+      // Due now, ahead of the parent, which is due only after the retry delay.
+      for (var i = 0; i < 2 * maxPushBatchSize; i++) {
+        await createExpense(account.id);
+      }
+      clock.advance(const Duration(seconds: 30));
+
+      final report = await engine.synchronize(GPSyncReason.manualRefresh);
+
+      expect(report, const GPSyncReport(applied: 2 * maxPushBatchSize + 1));
+      expect(remote.batches[1].first.entityId, account.id, reason: 'the parent leads the first batch after the retry');
+      expect(await queued(), isEmpty);
     });
 
     test('is sent once the parent was created on an earlier cycle, even with the parent’s later update still waiting', () async {
@@ -286,6 +317,37 @@ void main() {
       final row = (await queued()).single;
       expect([row.status, row.lastErrorCode], ['failed', 'accounts_type_check']);
       expect((await accountRow(account.id)).version, 1);
+    });
+  });
+
+  group('a create whose row the server already holds (another device pushed the same seed id)', () {
+    Future<(GPSyncEntityType, String)> serverHolds(String name) async {
+      final account = await createAccount();
+      final key = (GPSyncEntityType.account, account.id);
+      final mutation = (await queue.getReadyMutations()).single;
+      remote.versions[key] = 1;
+      remote.rows[key] = {
+        ...{...mutation.payload}..removeWhere((column, _) => const {'version', 'updated_at', 'created_at'}.contains(column)),
+        'name': name,
+      };
+      remote.stampedAt[key] = _start;
+      return key;
+    }
+
+    test('is applied without a write when the row is the same', () async {
+      final key = await serverHolds('Ví');
+
+      expect(await engine.synchronize(GPSyncReason.manualRefresh), const GPSyncReport(applied: 1));
+      expect(remote.versions[key], 1);
+      expect((await accountRow(key.$2)).updatedAt, _start.millisecondsSinceEpoch, reason: 'the server’s stamp, unchanged');
+    });
+
+    test('conflicts, never overwrites, when the other device changed it at the same base', () async {
+      final key = await serverHolds('Ví đã đổi tên');
+
+      expect(await engine.synchronize(GPSyncReason.manualRefresh), const GPSyncReport(conflicts: 1));
+      expect(remote.rows[key]!['name'], 'Ví đã đổi tên');
+      expect((await queued()).single.status, 'conflict');
     });
   });
 

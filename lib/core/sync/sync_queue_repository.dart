@@ -17,7 +17,8 @@ abstract interface class GPSyncQueueRepository {
   Future<int> enqueueAll(List<GPSyncEnqueue> writes);
 
   /// Pending and due, oldest first, and only each entity's oldest mutation left: a conflicted or failed one holds the entity's later ones
-  /// until it is resolved. A row this build cannot read is marked failed and left out.
+  /// until it is resolved. A transaction whose account or category `create` is queued but cannot go now (failed, conflicted, in flight,
+  /// not due) is left out too. A row this build cannot read is marked failed and left out.
   Future<List<GPSyncMutation>> getReadyMutations({int limit});
 
   /// Counts the attempt and marks it in flight, before the request leaves. Send exactly what this returns: a write that folded into the

@@ -39,9 +39,6 @@ final class GPSyncEngine {
   /// After a [GPSyncPushErrorKind.refused] one: resending soon would meet the same refusal.
   final Duration refusedDelay;
 
-  /// Past this many children held back in one round, the cycle stops rather than read ever deeper into a queue it cannot send yet.
-  static const maxHeld = 512;
-
   Future<GPSyncReport>? _inFlight;
   bool _orphansReset = false;
 
@@ -56,13 +53,20 @@ final class GPSyncEngine {
     }
 
     final report = _ReportBuilder();
-    var heldLastRound = 0;
+    var window = maxPushBatchSize;
     while (true) {
-      // Read past the children held last round, or they would fill the window and nothing else could go.
-      final ready = await _queue.getReadyMutations(limit: maxPushBatchSize + heldLastRound);
+      final ready = await _queue.getReadyMutations(limit: window);
       final (batch, held) = await _takeBatch(ready);
-      report.held = heldLastRound = held;
-      if (batch.isEmpty) break;
+      report.held = held;
+      if (batch.isEmpty) {
+        // Every row read is a child whose parent's create is due further down: the queue returns no child whose parent cannot go. Read
+        // deeper, doubling so a long run of them costs a few reads, unless this one already reached the end.
+        if (held == 0 || ready.length < window) break;
+        window *= 2;
+        continue;
+      }
+      // Read past the children held this round, or they would fill the next window.
+      window = maxPushBatchSize + held;
 
       final List<GPSyncPushResult> results;
       try {
@@ -91,7 +95,6 @@ final class GPSyncEngine {
         await _settle(result);
         report.count(result);
       }
-      if (held >= maxHeld) break;
     }
 
     final done = report.build();
@@ -175,7 +178,7 @@ final class GPSyncReport with Equatable {
   /// Sent without an answer, due again later.
   final int retried;
 
-  /// Not sent: a parent's `create` was still queued.
+  /// Read but not sent in the last round: the batch filled before its parent's `create` went. A child whose parent cannot go is not read.
   final int held;
 
   /// Why the cycle stopped early; null when it ran out of mutations to send.

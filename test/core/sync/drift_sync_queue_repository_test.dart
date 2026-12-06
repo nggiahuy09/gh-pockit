@@ -233,7 +233,64 @@ void main() {
         'SEARCH m USING INDEX sync_mutations_status_next_attempt_at (status=? AND next_attempt_at<?)',
         'CORRELATED SCALAR SUBQUERY 1',
         'SEARCH e USING INDEX sync_mutations_entity (entity_type=? AND entity_id=? AND rowid<?)',
+        // A transaction's parents, one entity-index lookup per column.
+        'CORRELATED SCALAR SUBQUERY 2',
+        'MULTI-INDEX OR',
+        'INDEX 1',
+        'SEARCH p USING INDEX sync_mutations_entity (entity_type=? AND entity_id=?)',
+        'INDEX 2',
+        'SEARCH p USING INDEX sync_mutations_entity (entity_type=? AND entity_id=?)',
       ]);
+    });
+
+    group("a transaction whose parent's create cannot go (ADR-0047, Amended)", () {
+      Future<GPSyncMutation> parent(GPSyncEntityType type, String id) => queue.enqueue(entityType: type, entityId: id, operation: GPSyncOperation.create, payload: {'id': id});
+      Future<GPSyncMutation> child(String id, Map<String, Object?> parents) => write(id, GPSyncOperation.create, {'id': id, ...parents});
+
+      for (final (column, type) in [
+        ('account_id', GPSyncEntityType.account),
+        ('destination_account_id', GPSyncEntityType.account),
+        ('category_id', GPSyncEntityType.category),
+      ]) {
+        test('is left out while the $column create is failed, and comes back once it is gone', () async {
+          final created = await parent(type, 'p-1');
+          await queue.markSending(created.id);
+          await queue.markFailed(created.id, errorCode: 'x');
+          final waiting = await child('tx-1', {column: 'p-1'});
+          final other = await write('tx-2', GPSyncOperation.create);
+
+          expect((await queue.getReadyMutations()).map((m) => m.id), [other.id]);
+
+          await db.customStatement('DELETE FROM sync_mutations WHERE id = ?', [created.id]);
+          expect((await queue.getReadyMutations()).map((m) => m.id), [waiting.id, other.id]);
+        });
+      }
+
+      test('is left out while the create is conflicted, in flight or not due, and returned beside a due one', () async {
+        final created = await parent(GPSyncEntityType.account, 'acc-1');
+        final waiting = await child('tx-1', {'account_id': 'acc-1'});
+        expect((await queue.getReadyMutations()).map((m) => m.id), [created.id, waiting.id], reason: 'due: the batch sends the parent first');
+
+        await queue.markSending(created.id);
+        expect(await queue.getReadyMutations(), isEmpty, reason: 'in flight');
+
+        await queue.scheduleRetry(created.id, nextAttemptAt: _start.add(const Duration(seconds: 30)), errorCode: 'network');
+        expect(await queue.getReadyMutations(), isEmpty, reason: 'not due');
+
+        await queue.markSending(created.id);
+        await queue.markConflict(created.id, errorCode: 'version_conflict');
+        expect(await queue.getReadyMutations(), isEmpty, reason: 'conflicted');
+      });
+
+      test("is not held by a parent's update: the row is on the server already", () async {
+        await queue.enqueue(entityType: GPSyncEntityType.account, entityId: 'acc-1', operation: GPSyncOperation.update, payload: {'id': 'acc-1'});
+        final updated = (await rows()).single;
+        await queue.markSending(updated.id);
+        await queue.markFailed(updated.id, errorCode: 'x');
+        final waiting = await child('tx-1', {'account_id': 'acc-1'});
+
+        expect((await queue.getReadyMutations()).map((m) => m.id), [waiting.id]);
+      });
     });
 
     group('one entity, in order (ADR-0044)', () {
