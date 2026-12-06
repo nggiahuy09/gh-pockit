@@ -4,7 +4,7 @@ begin;
 set local role postgres;
 set local search_path = public, extensions;
 create extension if not exists pgtap with schema extensions;
-select plan(34);
+select plan(38);
 
 insert into auth.users (id, email) values
   ('a0000000-0000-4000-8000-000000000000', 'a@pockit.test'),
@@ -14,7 +14,10 @@ insert into auth.users (id, email) values
 insert into public.accounts (id, owner_id, name, type, currency_code, initial_balance, is_archived, created_at, updated_at, version, deleted_at) values
   ('b1000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000000', 'Wallet', 'cash', 'VND', 0, false, 1762560000000, 1, 1, null);
 insert into public.categories (id, owner_id, name_key, name, type, icon_key, color_key, is_system, created_at, updated_at, version, deleted_at) values
-  ('a2000000-0000-4000-8000-0000000000f0', 'a0000000-0000-4000-8000-000000000000', 'category.food', null, 'expense', null, null, true, 1762560000000, 1, 1, null);
+  ('a2000000-0000-4000-8000-0000000000f0', 'a0000000-0000-4000-8000-000000000000', 'category.food', null, 'expense', null, null, true, 1762560000000, 1, 1, null),
+  -- Seeds A's first device renamed and deleted before its first push: the edit rode in on the create, so the server holds it at version 1.
+  ('a2000000-0000-4000-8000-0000000000f1', 'a0000000-0000-4000-8000-000000000000', 'category.transport', 'Xăng xe', 'expense', null, null, true, 1762560000000, 1, 1, null),
+  ('a2000000-0000-4000-8000-0000000000f2', 'a0000000-0000-4000-8000-000000000000', 'category.gifts', null, 'expense', null, null, true, 1762560000000, 1, 1, 1762570000000);
 
 create function pg_temp.now_ms() returns bigint language sql as $$ select (extract(epoch from clock_timestamp()) * 1000)::bigint $$;
 
@@ -153,15 +156,32 @@ insert into pushed select 'retry', public.push_mutations(jsonb_build_array(
 insert into pushed select 'late-create', public.push_mutations(jsonb_build_array(
   pg_temp.envelope('m-late', 'account', 'create', pg_temp.account('a1000000-0000-4000-8000-000000000001'))
 ));
+-- A's second device pushes the same two seeds untouched.
+insert into pushed select 'seed-renamed', public.push_mutations(jsonb_build_array(
+  pg_temp.envelope('m-renamed', 'category', 'create',
+    pg_temp.category('a2000000-0000-4000-8000-0000000000f1', '{"name_key": "category.transport", "name": null, "is_system": true}'))
+));
+insert into pushed select 'seed-deleted', public.push_mutations(jsonb_build_array(
+  pg_temp.envelope('m-deleted', 'category', 'create',
+    pg_temp.category('a2000000-0000-4000-8000-0000000000f2', '{"name_key": "category.gifts", "name": null, "is_system": true}'))
+));
 set local role postgres;
 
 select ok(
-  (select p.answer -> 0 ->> 'status' = 'applied' and c.created_at = 1762560000000 and c.version = 2
+  (select p.answer -> 0 ->> 'status' = 'applied' and (p.answer -> 0 ->> 'server_version')::bigint = 1 and c.created_at = 1762560000000 and c.version = 1
    from pushed p, public.categories c where p.call = 'seed' and c.id = 'a2000000-0000-4000-8000-0000000000f0'),
-  'a seed another device pushed first is applied, not duplicated, and keeps the first created_at'
+  'a seed another device pushed first is applied without a write: not duplicated, still version 1, the first created_at kept'
 );
-select is((select answer -> 0 ->> 'status' || ' ' || (answer -> 0 ->> 'server_version') from pushed where call = 'retry'), 'applied 2',
-  'a create resent after a lost answer is applied again, not refused on its key');
+select is((select answer -> 0 ->> 'status' || ' ' || (answer -> 0 ->> 'server_version') from pushed where call = 'retry'), 'applied 1',
+  'a create resent after a lost answer is applied again, not refused on its key, and writes nothing');
+select is((select answer -> 0 ->> 'status' from pushed where call = 'seed-renamed'), 'conflict',
+  'an untouched seed meeting the same seed renamed at its base is a conflict, not applied');
+select is((select name from public.categories where id = 'a2000000-0000-4000-8000-0000000000f1'), 'Xăng xe',
+  'the rename the first device pushed is not overwritten by the second device''s untouched seed');
+select is((select answer -> 0 ->> 'status' from pushed where call = 'seed-deleted'), 'conflict',
+  'an untouched seed meeting the same seed deleted at its base is a conflict, not applied');
+select is((select deleted_at from public.categories where id = 'a2000000-0000-4000-8000-0000000000f2'), 1762570000000::bigint,
+  'a seed the first device deleted is not brought back by the second device''s untouched seed');
 select is((select answer -> 0 ->> 'status' from pushed where call = 'late-create'), 'conflict',
   'a create whose row has moved on since conflicts instead of overwriting it');
 

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:ghpockit/core/sync/sync_entity_type.dart';
 import 'package:ghpockit/core/sync/sync_mutation.dart';
 import 'package:ghpockit/core/sync/sync_operation.dart';
@@ -6,8 +7,8 @@ import 'package:ghpockit/core/sync/sync_remote_data_source.dart';
 
 import 'fake_clock.dart';
 
-/// A server as small as `push_mutations` (ADR-0046): a version per row, the version check, insert-if-absent, and a transaction refused
-/// on its foreign key when its account or category is missing. Stamps from [clock].
+/// A server as small as `push_mutations` (ADR-0046): a version per row, the version check, insert-if-absent, a create that finds its row
+/// never writing it, and a transaction refused on its foreign key when its account or category is missing. Stamps from [clock].
 final class FakeSyncRemote implements GPSyncRemoteDataSource {
   FakeSyncRemote(this.clock);
 
@@ -15,6 +16,9 @@ final class FakeSyncRemote implements GPSyncRemoteDataSource {
 
   /// The server's version of each row it holds.
   final Map<(GPSyncEntityType, String), int> versions = {};
+
+  /// The columns of each row it holds, without the server's stamps.
+  final Map<(GPSyncEntityType, String), Map<String, Object?>> rows = {};
 
   /// Every batch received, as sent.
   final List<List<GPSyncMutation>> batches = [];
@@ -48,15 +52,27 @@ final class FakeSyncRemote implements GPSyncRemoteDataSource {
       return _stamp(mutation, key, 1);
     }
     if (current == null) return GPSyncPushRejected(mutationId: mutation.id, code: 'not_found');
-    if (mutation.payload['version'] != current) {
-      return GPSyncPushConflict(mutationId: mutation.id, remote: {'id': mutation.entityId, 'version': current});
+    final conflict = GPSyncPushConflict(mutationId: mutation.id, remote: {'id': mutation.entityId, 'version': current});
+    if (mutation.payload['version'] != current) return conflict;
+    if (mutation.operation == GPSyncOperation.create) {
+      // Never written over: applied only when the row is what this create carries.
+      if (!mapEquals(rows[key], _columns(mutation))) return conflict;
+      return GPSyncPushApplied(mutationId: mutation.id, serverVersion: current, serverUpdatedAt: stampedAt[key]!);
     }
     return _stamp(mutation, key, current + 1);
   }
 
+  /// When each row was last stamped.
+  final Map<(GPSyncEntityType, String), DateTime> stampedAt = {};
+
+  static Map<String, Object?> _columns(GPSyncMutation mutation) =>
+      {...mutation.payload}..removeWhere((column, _) => const {'version', 'updated_at', 'created_at', 'sync_status'}.contains(column));
+
   GPSyncPushApplied _stamp(GPSyncMutation mutation, (GPSyncEntityType, String) key, int version) {
     versions[key] = version;
+    rows[key] = _columns(mutation);
     clock.advance(const Duration(milliseconds: 1));
+    stampedAt[key] = clock.nowUtc();
     return GPSyncPushApplied(mutationId: mutation.id, serverVersion: version, serverUpdatedAt: clock.nowUtc());
   }
 
