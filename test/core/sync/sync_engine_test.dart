@@ -1,14 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghpockit/core/database/database.dart';
+import 'package:ghpockit/core/error/failure.dart';
 import 'package:ghpockit/core/money/money.dart';
 import 'package:ghpockit/core/sync/drift_sync_queue_repository.dart';
 import 'package:ghpockit/core/sync/sync_engine.dart';
 import 'package:ghpockit/core/sync/sync_entity_type.dart';
 import 'package:ghpockit/core/sync/sync_push_result.dart';
+import 'package:ghpockit/core/sync/sync_push_wire.dart';
 import 'package:ghpockit/core/sync/sync_reason.dart';
 import 'package:ghpockit/features/accounts/data/daos/account_dao.dart';
 import 'package:ghpockit/features/accounts/data/mapper/account_mapper.dart';
@@ -19,6 +22,7 @@ import 'package:ghpockit/features/transactions/data/daos/transaction_dao.dart';
 import 'package:ghpockit/features/transactions/data/repositories/transaction_repository_impl.dart';
 import 'package:ghpockit/features/transactions/domain/entities/transaction_entity.dart';
 import 'package:ghpockit/features/transactions/domain/entities/transaction_type.dart';
+import 'package:supabase/supabase.dart';
 
 import '../../helpers/fake_clock.dart';
 import '../../helpers/fake_sync_remote.dart';
@@ -156,17 +160,17 @@ void main() {
   });
 
   group('no answer', () {
-    test('every mutation of the batch goes round again after the delay, its attempt counted, and the cycle stops', () async {
+    test('a retryable fault: every mutation of the batch goes round again after the delay, its attempt counted, and the cycle stops', () async {
       final account = await createAccount();
       await createExpense(account.id);
-      remote.failNext = Exception('offline');
+      remote.failNext = const SocketException('offline');
 
       final report = await engine.synchronize(GPSyncReason.connectivityChanged);
 
-      expect(report, const GPSyncReport(retried: 2));
+      expect(report, const GPSyncReport(retried: 2, failure: GPNetworkFailure()));
       expect(remote.batches, hasLength(1));
       for (final row in await queued()) {
-        expect([row.status, row.attemptCount, row.lastErrorCode], ['pending', 1, GPSyncEngine.pushFailedCode]);
+        expect([row.status, row.attemptCount, row.lastErrorCode], ['pending', 1, 'network']);
         expect(row.nextAttemptAt, clock.nowUtc().add(const Duration(seconds: 30)).millisecondsSinceEpoch);
       }
 
@@ -174,6 +178,46 @@ void main() {
       clock.advance(const Duration(seconds: 30));
       expect(await engine.synchronize(GPSyncReason.manualRefresh), const GPSyncReport(applied: 2));
       expect(remote.batches.last.first.idempotencyKey, remote.batches.first.first.idempotencyKey, reason: 'a retry keeps its key');
+    });
+
+    test('no session: the batch is due again at once, so the next cycle after a sign-in sends it', () async {
+      await createAccount();
+      remote.failNext = const PostgrestException(message: 'JWT expired', code: 'PGRST303');
+
+      final report = await engine.synchronize(GPSyncReason.appResumed);
+
+      expect(report, const GPSyncReport(retried: 1, failure: GPAuthenticationFailure()));
+      final row = (await queued()).single;
+      expect([row.status, row.lastErrorCode, row.nextAttemptAt], ['pending', 'unauthenticated', clock.nowEpochMillis()]);
+      expect(await engine.synchronize(GPSyncReason.manualRefresh), const GPSyncReport(applied: 1));
+    });
+
+    test('a refusal holds the batch for the long delay, never fails it: the data is not at fault, and it may have landed', () async {
+      await createAccount();
+      remote.failNext = const GPMalformedPushResponse(GPPushResponseProblem.missingResult);
+
+      final report = await engine.synchronize(GPSyncReason.manualRefresh);
+
+      expect(report, const GPSyncReport(retried: 1, failure: GPUnknownFailure()));
+      final row = (await queued()).single;
+      expect([row.status, row.lastErrorCode], ['pending', 'malformed_response']);
+      expect(row.nextAttemptAt, clock.nowUtc().add(const Duration(minutes: 30)).millisecondsSinceEpoch);
+      clock.advance(const Duration(minutes: 29));
+      expect(await engine.synchronize(GPSyncReason.manualRefresh), const GPSyncReport(), reason: 'not due yet');
+      clock.advance(const Duration(minutes: 1));
+      expect(await engine.synchronize(GPSyncReason.manualRefresh), const GPSyncReport(applied: 1));
+    });
+
+    test('logs the server’s code, never its message', () async {
+      await createAccount('Ví bí mật');
+      remote.failNext = const PostgrestException(message: 'failing row contains (Ví bí mật)', code: '503');
+
+      await engine.synchronize(GPSyncReason.manualRefresh);
+
+      final warning = logger.records.singleWhere((r) => r.message == 'sync push got no answer');
+      expect(warning.fields, containsPair('code', 'server_error'));
+      expect(warning.fields, containsPair('error', '503'));
+      expect(logger.records.map((r) => '${r.message} ${r.fields} ${r.error}').join(), isNot(contains('bí mật')));
     });
 
     test('a bug is not a network fault: it propagates, its batch left in flight for the next launch', () async {

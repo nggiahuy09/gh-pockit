@@ -1,10 +1,12 @@
 import 'package:equatable/equatable.dart';
 import 'package:meta/meta.dart';
 
+import '../error/failure.dart';
 import '../logging/app_logger.dart';
 import '../utils/clock.dart';
 import 'sync_entity_type.dart';
 import 'sync_mutation.dart';
+import 'sync_push_error.dart';
 import 'sync_push_result.dart';
 import 'sync_push_wire.dart';
 import 'sync_queue_repository.dart';
@@ -20,6 +22,7 @@ final class GPSyncEngine {
     required GPClock clock,
     required GPAppLogger logger,
     this.retryDelay = const Duration(seconds: 30),
+    this.refusedDelay = const Duration(minutes: 30),
   }) : _queue = queue,
        _remote = remote,
        _clock = clock,
@@ -30,8 +33,11 @@ final class GPSyncEngine {
   final GPClock _clock;
   final GPAppLogger _logger;
 
-  /// One flat delay after a batch that got no answer. The policy (backoff, jitter, which errors retry) is T5 and W19.
+  /// After a [GPSyncPushErrorKind.retryable] error. Flat until the backoff (W19).
   final Duration retryDelay;
+
+  /// After a [GPSyncPushErrorKind.refused] one: resending soon would meet the same refusal.
+  final Duration refusedDelay;
 
   /// Past this many children held back in one round, the cycle stops rather than read ever deeper into a queue it cannot send yet.
   static const maxHeld = 512;
@@ -62,14 +68,22 @@ final class GPSyncEngine {
       try {
         results = await _remote.push(batch);
       } on Exception catch (error) {
-        // No answer: any of them may have landed, so each keeps its key and goes round again, and the cycle stops, as the next batch
-        // would likely meet the same fault. An Error is a bug and propagates; its batch stays in flight until the next launch resets it.
-        final nextAttemptAt = _clock.nowUtc().add(retryDelay);
+        // No answer: any of them may have landed, so none is failed, each keeps its key and goes round again, and the cycle stops, as the
+        // next batch would meet the same fault (ADR-0048). An Error is a bug and propagates; its batch stays in flight until the next launch.
+        final pushError = classifyPushError(error);
+        final now = _clock.nowUtc();
+        final nextAttemptAt = switch (pushError.kind) {
+          GPSyncPushErrorKind.retryable => now.add(retryDelay),
+          GPSyncPushErrorKind.unauthenticated => now,
+          GPSyncPushErrorKind.refused => now.add(refusedDelay),
+        };
         for (final mutation in batch) {
-          await _queue.scheduleRetry(mutation.id, nextAttemptAt: nextAttemptAt, errorCode: pushFailedCode);
+          await _queue.scheduleRetry(mutation.id, nextAttemptAt: nextAttemptAt, errorCode: pushError.code);
         }
-        report.retried += batch.length;
-        _logger.warn('sync push got no answer', fields: {'reason': reason.name, 'batch': batch.length, 'error': error.runtimeType.toString()});
+        report
+          ..retried += batch.length
+          ..failure = pushError.failure;
+        _logger.warn('sync push got no answer', fields: {'reason': reason.name, 'batch': batch.length, 'code': pushError.code, 'error': pushErrorLogCode(error)});
         break;
       }
 
@@ -146,29 +160,31 @@ final class GPSyncEngine {
     }
   }
 
-  static const pushFailedCode = 'push_failed';
   static const versionConflictCode = 'version_conflict';
 }
 
 /// What one cycle did. Counts only (golden rule 9).
 @immutable
 final class GPSyncReport with Equatable {
-  const GPSyncReport({this.applied = 0, this.conflicts = 0, this.rejected = 0, this.retried = 0, this.held = 0});
+  const GPSyncReport({this.applied = 0, this.conflicts = 0, this.rejected = 0, this.retried = 0, this.held = 0, this.failure});
 
   final int applied;
   final int conflicts;
   final int rejected;
 
-  /// Sent without an answer, due again after the retry delay.
+  /// Sent without an answer, due again later.
   final int retried;
 
   /// Not sent: a parent's `create` was still queued.
   final int held;
 
-  Map<String, Object?> toLog() => {'applied': applied, 'conflicts': conflicts, 'rejected': rejected, 'retried': retried, 'held': held};
+  /// Why the cycle stopped early; null when it ran out of mutations to send.
+  final GPFailure? failure;
+
+  Map<String, Object?> toLog() => {'applied': applied, 'conflicts': conflicts, 'rejected': rejected, 'retried': retried, 'held': held, 'failure': failure?.runtimeType.toString()};
 
   @override
-  List<Object?> get props => [applied, conflicts, rejected, retried, held];
+  List<Object?> get props => [applied, conflicts, rejected, retried, held, failure];
 }
 
 final class _ReportBuilder {
@@ -177,6 +193,7 @@ final class _ReportBuilder {
   int rejected = 0;
   int retried = 0;
   int held = 0;
+  GPFailure? failure;
 
   void count(GPSyncPushResult result) => switch (result) {
     GPSyncPushApplied() => applied++,
@@ -184,5 +201,5 @@ final class _ReportBuilder {
     GPSyncPushRejected() => rejected++,
   };
 
-  GPSyncReport build() => GPSyncReport(applied: applied, conflicts: conflicts, rejected: rejected, retried: retried, held: held);
+  GPSyncReport build() => GPSyncReport(applied: applied, conflicts: conflicts, rejected: rejected, retried: retried, held: held, failure: failure);
 }
