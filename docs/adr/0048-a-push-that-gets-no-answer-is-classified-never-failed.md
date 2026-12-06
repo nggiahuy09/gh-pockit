@@ -68,4 +68,6 @@ Two facts shape the answer here:
 - `sync_push_error_test.dart`: 32 cases covering every row of the table, and the log code (server code, else the type, never the message).
 - `sync_engine_test.dart`: one test per kind (due time, stored code, `failure` in the report, sent again once due, key unchanged) and one
   that a constraint message never reaches the log.
+- `sync_push_http_test.dart` (W14 T6): the same path end to end with only the HTTP server faked — a refused socket, an HTML 502 from the
+  gateway, 503 `PGRST001`, 401 `PGRST303`, 404 `PGRST202`, 403 — so the codes above are the ones postgrest really throws.
 - They bite: without the five-character check, four classifier cases fail; with one delay for all three kinds, two engine tests fail.

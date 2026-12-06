@@ -1807,7 +1807,7 @@ created_at`; `isUnattempted`; `coalescedWith(operation, payload)` giữ id / key
 | T3   | Server-side upsert function nhận `baseVersion`, trả `applied` / `conflict` ✅ Done (28/11, làm sớm, đã lên dev) — `public.push_mutations(jsonb)`: `create` chèn-nếu-chưa-có rồi rơi về update theo `payload.version`, update chỉ ghi cột `toPatch`, savepoint mỗi mutation, lỗi lớp 22 / 23 → `rejected` theo tên, tối đa 64; 34 pgTAP + chạy thật qua client; amendment ADR-0046; chi tiết ở _W14 T3_ dưới                                                                                  |
 | T4   | `SyncEngine.synchronize()` v0: chỉ push, xử lý result, xoá mutation khi thành công — xoá mutation + set `sync_status = 'synced'` trong cùng transaction (ADR-0009) ✅ Done (28/11, làm sớm) — `GPSyncEngine`: lô ≤ 64 tới khi hết thứ gửi được; `applied` → `acknowledge` (xoá mutation + version / stamp / `synced` cùng transaction), ghi trong lúc bay thì rebase; không trả lời → hẹn 30 s và dừng; con chờ `create` của cha; `resetOrphans` lần đầu; ADR-0047; chi tiết ở _W14 T4_ dưới |
 | T5   | Phân loại lỗi: retryable vs non-retryable, map sang `Failure` ✅ Done (06/12) — `classifyPushError`: `retryable` (mạng, timeout, 5xx, 429, deadlock → 30 s), `unauthenticated` (401, JWT, `42501` → đến hạn ngay), `refused` (4xx khác, câu trả lời hỏng → 30 phút); **không bao giờ fail cả lô**; `GPSyncReport.failure`, thêm `GPServerFailure`; ADR-0048; chi tiết ở _W14 T5_ dưới |
-| T6   | Test push với fake remote: success / network error / 4xx                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| T6   | Test push với fake remote: success / network error / 4xx ✅ Done (06/12) — `sync_push_http_test.dart`: engine + data source + postgrest thật, chỉ server HTTP là giả; thành công, socket, HTML 502, 503 PGRST001, 401 PGRST303, 404 PGRST202, 403, một dòng bị từ chối giữa lô; chi tiết ở _W14 T6_ dưới |
 | Flex | Manual test: tắt mạng → tạo 3 transaction → bật mạng → bấm sync → check bảng Supabase                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 > **Mang sang từ W13 T6 (27/11, bạn chốt để W14):**
@@ -1910,6 +1910,37 @@ created_at`; `isUnattempted`; `coalescedWith(operation, payload)` giữ id / key
 - **Còn / cho sau:** `http.ClientException` trần (mất kết nối giữa câu trả lời) vẫn retry nhưng thành `GPUnknownFailure` — `http` là dev
   dependency nên `lib/` không gọi tên được; lỗi socket vẫn là `GPNetworkFailure`. Refresh rồi gửi lại một lần khi 401 và `Retry-After`
   của 429: W19.
+
+### W14 T6 — test push qua HTTP giả (06/12)
+
+- [x] **Fake ở tầng HTTP, không ở `GPSyncRemoteDataSource`:** `FakeSyncRemote` (T4) đứng trên HTTP nên không thấy postgrest biến câu trả lời
+      thành exception thế nào. `sync_push_http_test.dart` chạy engine + `GPSupabaseSyncRemoteDataSource` + `PostgrestClient` + codec thật,
+      DB thật trong bộ nhớ, repository thật; chỉ `MockClient` là server, trả lời đúng kiểu Supabase.
+- [x] 8 test:
+  - **success:** 3 ghi offline đi trong một request, đúng thứ tự, outbox rỗng, giao dịch `synced`;
+  - **network error:** socket không kết nối → `network`, 30 s sau gửi lại **cùng key** rồi `applied`; HTML 502 của gateway (postgrest
+    không parse được body, code = status) → `server_error`; 503 `PGRST001` → retry;
+  - **4xx:** 401 `PGRST303` → đến hạn ngay, lần sau lên được; 404 `PGRST202` (thiếu hàm) → giữ 30 phút, không fail; 403 → `forbidden`;
+    một dòng `rejected` giữa lô → chỉ dòng đó `failed` theo tên constraint, dòng còn lại `applied`.
+- [x] **Có cắn:** bỏ nhánh 5xx của classifier → test 502 đỏ; bỏ nhánh `IOException` → test socket đỏ. Format / analyze sạch; 1459 xanh + 1 skip.
+- **Chưa:** chạy thật trên stack local / dev (Flex: tắt mạng → 3 giao dịch → bật mạng → sync → xem bảng Supabase) — cần nối nút sync trước.
+
+### W14 review — hai bug trước Flex (06/12, amendment ADR-0046 / ADR-0047)
+
+- [x] **Hàng đợi bị chặn bởi một cha không đi được** (engine). Cha `create` bị `rejected` + ≥ 64 con → 64 dòng đọc đầu toàn con bị giữ →
+      lô rỗng → chu kỳ dừng, mọi ghi sau đó của máy không bao giờ gửi (tái hiện bằng test). Sửa:
+  - `getReadyMutations` bỏ qua giao dịch có account / đích / category còn `create` trong hàng đợi mà không `pending` + đến hạn (failed,
+    conflict, đang bay, chưa đến hạn) — một lần tra index entity mỗi cột cha, plan đã ghim;
+  - con có cha đến hạn nhưng nằm sâu hơn: lô rỗng toàn con bị giữ → engine nhân đôi cửa sổ đọc tới khi gặp cha hoặc hết hàng đợi; bỏ `maxHeld`;
+  - đo: 50k con của một cha hỏng nằm đầu hàng đợi → một lần đọc ~75 ms (host).
+- [x] **Seed chưa đụng của máy B ghi đè seed đã sửa của máy A** (server, đã chứng minh trên Postgres thật: 4 test đỏ với hàm cũ). Seed bị
+      đổi tên / xoá trước lần push đầu nằm trên server ở v1; `create` của B cùng base 1 rơi về update → mất tên, danh mục đã xoá sống lại,
+      B nhận `applied`. Sửa bằng migration mới `20261206090825_push_create_never_overwrites.sql`: `create` gặp dòng đã có thì **không ghi
+      gì** — `applied` (version / stamp của server) nếu cột `toPatch` trùng payload ở đúng base, không thì `conflict` (W16 giải). Gửi lại sau
+      khi mất câu trả lời và seed y hệt vẫn `applied`, giờ không đổi version vô cớ nữa.
+- [x] `FakeSyncRemote` theo đúng luật mới. Test: queue +5, engine +4, pgTAP +4 (sửa 2). **Có cắn:** bỏ lọc → 7 đỏ; lại dừng khi lô rỗng → 1
+      đỏ; fake ghi đè → 1 đỏ; hàm cũ → 6 pgTAP đỏ. Format / analyze sạch; 1468 xanh + 1 skip; server 126 xanh.
+- **Bạn chạy:** `supabase db push --remote` để migration lên dev (từ đó nó đóng băng).
 
 ## W15 · 14–20/12 🔴 Pull
 

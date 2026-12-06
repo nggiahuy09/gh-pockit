@@ -76,3 +76,29 @@ while its parent (an account or category `create`) waits out a retry delay (ADR-
 
 §4 is superseded by ADR-0048: a thrown push is classified as `retryable` (30 s), `unauthenticated` (due at once) or `refused` (30 min),
 stored under its own code instead of `push_failed`, and never fails its batch. `GPSyncReport` carries the failure that stopped the cycle.
+
+## Amended — W14 review (2026-12-06): a parent that cannot go no longer blocks the queue
+
+**Bug.** §5 held a child in memory, after the read. When the first rows read were all children of a `create` that could not go — failed,
+conflicted, or waiting out a delay — the batch came back empty and the cycle stopped before it read any further: a rejected account with
+64 transactions stopped every later write of the device from ever being sent. The 512 cap never applied, since no second read happened.
+A seeded category that conflicts, with its transactions behind it, is the realistic case.
+
+**Decision.**
+
+- `getReadyMutations` leaves out a transaction whose account, destination or category still has a queued `create` that is not pending and
+  due. Such a child is not read at all, so it cannot fill a window; it goes once its parent does, and stays counted in
+  `countUnsyncedEntities`. The lookup is one entity-index search per parent column (the query plan test pins it).
+- What is left to hold is a child whose parent is due but further down the queue (the parent waited out a delay, its children did not).
+  When every row read is such a child, the engine doubles the window and reads again, until the parent is in it or the read reached the end
+  of the queue. `maxHeld` is gone.
+- `GPSyncReport.held` now counts only those: children read but not sent in the last round. A child behind a parent that cannot go is no
+  longer counted there.
+
+**Cost.** 50k children of a failed parent at the head of the queue, 64 other mutations behind them: one ready read takes about 75 ms on
+the host (in-memory database, three runs, 73–82 ms), walking the status index past every child.
+
+**Validated.** Queue: a child left out for each parent column while its create is failed and back once it is gone; left out while the
+create is conflicted, in flight or not due, returned beside a due one; not held by a parent's update. Engine: a rejected account with 65
+transactions, and an unrelated account still applied; 128 due children ahead of a parent due after its retry, all 129 applied with the
+parent leading. Without the filter, seven tests fail; stopping on an empty batch again, one fails.

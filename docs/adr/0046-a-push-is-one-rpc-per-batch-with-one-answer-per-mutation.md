@@ -114,3 +114,27 @@ how many mutations a request carries, what each answer looks like, and what the 
   creates applied and a transfer with no destination rejected as `transactions_destination_iff_transfer`; an update applied at v2, the
   next one at v1 a conflict carrying `name = Pocket`; signed out, `42501`. Not kept as a test: CI has no stack for `flutter test`.
 
+
+## Amended — W14 review (2026-12-06): a create never writes over a row that is there
+
+**Bug.** §5 of _Amended — T3_ sent a `create` that found its row on to the update at base `payload.version`. A row created with an edit
+folded in (a seed renamed or deleted before the first push, or claimed in that state) sits on the server at version 1, the same base as
+an untouched seed from a second device. That device's `create` matched `version = 1` and wrote its columns over the first: the rename
+lost, the deleted seed brought back, and the second device told `applied`. A resent create also rewrote an unchanged row, moving its
+version for nothing.
+
+**Decision.** Migration `20261206090825_push_create_never_overwrites.sql` replaces the function; only the create branch changes.
+
+- A `create` inserts if absent. If the row is there, nothing is written: `applied`, with the stored version and stamp, when the row is at
+  the payload's base and its `toPatch` columns equal the payload's (`is not distinct from`, so nulls match); `conflict` with the row
+  otherwise.
+- Both cases it was written for still hold: a create resent after a lost answer carries the same payload (an attempted mutation never
+  folds, ADR-0044), and an untouched seed equals another device's untouched seed. Two copies that differ are a conflict, which W16 resolves
+  (delete-wins for a tombstone).
+- `update` and `delete` are unchanged. The superseded migration stays as it is: it is on dev, and frozen.
+
+**Validated.** `push_mutations.test.sql` 38 assertions (server total 126): a renamed and a deleted seed met by an untouched one conflict
+and keep the first device's name and tombstone; an untouched seed and a resent create are applied at version 1 with no write. Against the
+old function those six fail, and four of them are the bug. `FakeSyncRemote` follows the same rule; two engine tests cover it.
+
+**Needs** `supabase db push --remote` to reach dev.
