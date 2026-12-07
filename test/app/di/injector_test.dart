@@ -17,6 +17,7 @@ import 'package:ghpockit/core/sync/supabase_sync_remote_data_source.dart';
 import 'package:ghpockit/core/sync/sync_engine.dart';
 import 'package:ghpockit/core/sync/sync_queue_repository.dart';
 import 'package:ghpockit/core/sync/sync_remote_data_source.dart';
+import 'package:ghpockit/core/sync/sync_scheduler.dart';
 import 'package:ghpockit/core/theme/appearance.dart';
 import 'package:ghpockit/core/theme/drift_theme_preference_store.dart';
 import 'package:ghpockit/core/theme/theme_preference_store.dart';
@@ -227,6 +228,7 @@ void main() {
       expect(container.get<GPSyncRemoteDataSource>(), isA<GPSupabaseSyncRemoteDataSource>());
       expect(container.isRegistered<GPSupabaseSyncRemoteDataSource>(), isFalse);
       expect(container.get<GPSyncEngine>(), same(container.get<GPSyncEngine>()));
+      expect(container.get<GPSyncScheduler>(), same(container.get<GPEngineSyncScheduler>()), reason: 'one scheduler behind its interface and for bootstrap');
     });
 
     test('both configs bind the device owner repository, on the one owner context the repositories read', () {
@@ -244,6 +246,8 @@ void main() {
       expect(container.isRegistered<SupabaseSessionKeeper>(), isFalse);
       expect(container.isRegistered<GPSyncRemoteDataSource>(), isFalse);
       expect(container.isRegistered<GPSyncEngine>(), isFalse);
+      expect(container.isRegistered<GPSyncScheduler>(), isFalse);
+      expect(container.isRegistered<GPEngineSyncScheduler>(), isFalse);
     });
 
     test('an invalid config never reaches DI', () {

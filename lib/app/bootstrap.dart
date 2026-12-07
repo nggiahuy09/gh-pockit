@@ -10,6 +10,8 @@ import '../core/error/result.dart';
 import '../core/localization/locale.dart';
 import '../core/localization/localization.dart';
 import '../core/logging/app_logger.dart';
+import '../core/sync/sync_reason.dart';
+import '../core/sync/sync_scheduler.dart';
 import '../core/theme/appearance.dart';
 import '../core/utils/clock.dart';
 import '../features/accounts/domain/repositories/account_repository.dart';
@@ -111,6 +113,15 @@ Future<void> bootstrap(Widget Function() builder) async {
     } on Exception catch (error, stackTrace) {
       logger.error('benchmark dataset seed failed', fields: {'size': datasetSize.key}, error: error, stackTrace: stackTrace);
     }
+  }
+
+  // After the restore, the claim and the backfill, which fill the outbox. Local-only registers no scheduler: nothing syncs (ADR-0049).
+  if (getIt.isRegistered<GPEngineSyncScheduler>()) {
+    final scheduler = getIt.get<GPEngineSyncScheduler>()
+      ..start()
+      ..trigger(GPSyncReason.appStarted);
+    // Registers itself with the binding, which keeps it for the app's life.
+    AppLifecycleListener(onResume: () => scheduler.trigger(GPSyncReason.appResumed));
   }
 
   logger.info('app bootstrapped', fields: {'flavor': appFlavor, 'backend': backendConfig is GPRemoteBackendConfig ? 'remote' : 'local_only'});

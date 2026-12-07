@@ -19,6 +19,7 @@ import '../../core/sync/supabase_sync_remote_data_source.dart';
 import '../../core/sync/sync_engine.dart';
 import '../../core/sync/sync_queue_repository.dart';
 import '../../core/sync/sync_remote_data_source.dart';
+import '../../core/sync/sync_scheduler.dart';
 import '../../core/theme/appearance.dart';
 import '../../core/theme/drift_theme_preference_store.dart';
 import '../../core/theme/theme_preference_store.dart';
@@ -138,7 +139,12 @@ void configureAuthDependencies(GPBackendConfig config, [GetIt? container]) {
         ..registerLazySingleton<GPSyncRemoteDataSource>(() => GPSupabaseSyncRemoteDataSource(rest: c.get<SupabaseClient>().rest))
         ..registerLazySingleton<GPSyncEngine>(
           () => GPSyncEngine(queue: c.get<GPSyncQueueRepository>(), remote: c.get<GPSyncRemoteDataSource>(), clock: c.get<GPClock>(), logger: c.get<GPAppLogger>()),
-        );
+        )
+        ..registerLazySingleton<GPEngineSyncScheduler>(
+          () => GPEngineSyncScheduler(engine: c.get<GPSyncEngine>(), queue: c.get<GPSyncQueueRepository>(), logger: c.get<GPAppLogger>()),
+          dispose: (scheduler) => scheduler.dispose(),
+        )
+        ..registerLazySingleton<GPSyncScheduler>(() => c.get<GPEngineSyncScheduler>());
     case GPLocalOnlyBackendConfig():
       c.registerLazySingleton<AuthRepository>(LocalOnlyAuthRepository.new);
     case GPInvalidBackendConfig(:final problem):
