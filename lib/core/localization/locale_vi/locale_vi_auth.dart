@@ -67,6 +67,15 @@ final class GPLocaleViAuth implements GPLocaleBaseAuth {
   String syncSignedInBody(String email) => 'Đã đăng nhập: $email';
 
   @override
+  String get syncNow => 'Đồng bộ ngay';
+
+  @override
+  String get syncDone => 'Đã đồng bộ xong.';
+
+  @override
+  String syncNeedsAttention(int count) => 'Có $count thay đổi chưa đồng bộ được, cần bạn xem lại.';
+
+  @override
   String get signOut => 'Đăng xuất';
 
   @override
