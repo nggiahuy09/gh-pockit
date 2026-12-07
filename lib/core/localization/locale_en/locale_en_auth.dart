@@ -67,6 +67,15 @@ final class GPLocaleEnAuth implements GPLocaleBaseAuth {
   String syncSignedInBody(String email) => 'Signed in as $email';
 
   @override
+  String get syncNow => 'Sync now';
+
+  @override
+  String get syncDone => 'Everything is synced.';
+
+  @override
+  String syncNeedsAttention(int count) => '${count == 1 ? '1 change' : '$count changes'} could not be synced and ${count == 1 ? 'needs' : 'need'} a look.';
+
+  @override
   String get signOut => 'Sign out';
 
   @override

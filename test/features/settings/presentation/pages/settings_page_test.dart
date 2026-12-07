@@ -6,11 +6,16 @@ import 'package:ghpockit/core/error/failure.dart';
 import 'package:ghpockit/core/error/result.dart';
 import 'package:ghpockit/core/localization/locale.dart';
 import 'package:ghpockit/core/money/money.dart';
+import 'package:ghpockit/core/sync/sync_engine.dart';
+import 'package:ghpockit/core/sync/sync_reason.dart';
+import 'package:ghpockit/core/sync/sync_scheduler.dart';
 import 'package:ghpockit/core/utils/clock.dart';
 import 'package:ghpockit/features/accounts/domain/entities/account_entity.dart';
 import 'package:ghpockit/features/accounts/domain/entities/account_type.dart';
 import 'package:ghpockit/features/accounts/domain/repositories/account_repository.dart';
 import 'package:ghpockit/features/auth/data/repositories/local_only_auth_repository.dart';
+import 'package:ghpockit/features/auth/domain/entities/auth_status.dart';
+import 'package:ghpockit/features/auth/domain/entities/user_entity.dart';
 import 'package:ghpockit/features/auth/domain/repositories/auth_repository.dart';
 import 'package:ghpockit/features/auth/presentation/bloc/auth_bloc.dart';
 import 'package:ghpockit/features/settings/presentation/pages/settings_page.dart';
@@ -19,7 +24,9 @@ import 'package:ghpockit/features/transactions/domain/entities/transaction_type.
 import 'package:ghpockit/features/transactions/domain/repositories/transaction_repository.dart';
 
 import '../../../../helpers/fake_account_repository.dart';
+import '../../../../helpers/fake_auth_repository.dart';
 import '../../../../helpers/fake_clock.dart';
+import '../../../../helpers/fake_sync_scheduler.dart';
 import '../../../../helpers/fake_transaction_repository.dart';
 import '../../../../helpers/localization_harness.dart';
 import '../../../../helpers/results.dart';
@@ -27,6 +34,44 @@ import '../../../../helpers/results.dart';
 /// Fakes, not drift: the write starts from a tap inside the widget test's fake zone, where drift's query timers never fire.
 void main() {
   tearDown(getIt.reset);
+
+  group('sync card, signed in (ADR-0049)', () {
+    late FakeSyncScheduler sync;
+
+    setUp(() {
+      final auth = FakeAuthRepository()..currentStatus = const AuthSignedIn(UserEntity(id: 'u-1', email: 'huy@example.com'));
+      getIt
+        ..registerSingleton<AuthRepository>(auth)
+        ..registerSingleton<GPSyncScheduler>(sync = FakeSyncScheduler());
+    });
+
+    testWidgets('Sync now runs a manual cycle and says when everything is synced', (tester) async {
+      await tester.pumpWidget(localizedHarness(localization: await localizationFor(GPLocale.en), child: _withAuth(const SettingsPage(showsDebugTools: false))));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sync now'));
+      await tester.pumpAndSettle();
+
+      expect(sync.requests, [GPSyncReason.manualRefresh]);
+      expect(find.text('Everything is synced.'), findsOneWidget);
+    });
+
+    testWidgets('says how many changes need a look, and shows a failure in the UI language', (tester) async {
+      sync.report = const GPSyncReport(applied: 1, conflicts: 2);
+      final localization = await localizationFor(GPLocale.vi);
+      await tester.pumpWidget(localizedHarness(localization: localization, child: _withAuth(const SettingsPage(showsDebugTools: false))));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Đồng bộ ngay'));
+      await tester.pumpAndSettle();
+      expect(find.text('Có 2 thay đổi chưa đồng bộ được, cần bạn xem lại.'), findsOneWidget);
+
+      sync.report = const GPSyncReport(retried: 1, failure: GPNetworkFailure());
+      await tester.tap(find.text('Đồng bộ ngay'));
+      await tester.pumpAndSettle();
+      expect(find.text(localization.current.error.network), findsOneWidget);
+    });
+  });
 
   group('debug tools', () {
     testWidgets('are absent from a release build', (tester) async {

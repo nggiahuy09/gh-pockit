@@ -19,6 +19,11 @@ final class GPTimeoutFailure extends GPFailure {
   const GPTimeoutFailure();
 }
 
+/// HTTP 5xx: the request arrived and the server could not serve it. Retryable.
+final class GPServerFailure extends GPFailure {
+  const GPServerFailure();
+}
+
 /// HTTP 401: the one 4xx with a refresh flow.
 final class GPAuthenticationFailure extends GPFailure {
   const GPAuthenticationFailure();

@@ -7,6 +7,7 @@ import '../../../../core/bloc/transformers.dart';
 import '../../../../core/domain/use_case.dart';
 import '../../../../core/error/failure.dart';
 import '../../../../core/error/result.dart';
+import '../../../../core/sync/sync_scheduler.dart';
 import '../../domain/repositories/auth_repository.dart';
 import '../../domain/repositories/device_owner_repository.dart';
 import '../../domain/usecases/count_unsynced_changes_use_case.dart';
@@ -23,7 +24,7 @@ final class SignOutBloc extends Bloc<SignOutEvent, SignOutState> {
 
   // Late: Settings' listener builds the bloc on every visit, and a local-only build never taps Sign out.
   late final _countUnsyncedChanges = CountUnsyncedChangesUseCase(getIt.get<DeviceOwnerRepository>());
-  late final _signOut = SignOutUseCase(getIt.get<AuthRepository>(), getIt.get<DeviceOwnerRepository>());
+  late final _signOut = SignOutUseCase(getIt.get<AuthRepository>(), getIt.get<DeviceOwnerRepository>(), getIt.get<GPSyncScheduler>());
 
   Future<void> _eventHandler(SignOutEvent event, Emitter<SignOutState> emit) async {
     switch (event) {

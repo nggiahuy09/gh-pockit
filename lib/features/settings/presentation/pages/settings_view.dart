@@ -13,6 +13,7 @@ import '../../../../core/widgets/button.dart';
 import '../../../../core/widgets/dialog.dart';
 import '../../../../core/widgets/radio.dart';
 import '../../../auth/presentation/bloc/sign_out_bloc.dart';
+import '../../../auth/presentation/bloc/sync_now_bloc.dart';
 import '../../../auth/presentation/widgets/sync_account_card_widget.dart';
 import '../bloc/sample_data_bloc.dart';
 
@@ -32,8 +33,11 @@ final class SettingsView extends StatelessWidget {
     final locale = context.l10n;
     final viewLocale = locale.settings;
 
-    return BlocListener<SignOutBloc, SignOutState>(
-      listener: _handleSignOutState,
+    return MultiBlocListener(
+      listeners: [
+        BlocListener<SignOutBloc, SignOutState>(listener: _handleSignOutState),
+        BlocListener<SyncNowBloc, SyncNowState>(listener: _handleSyncNowState),
+      ],
       child: Scaffold(
         appBar: AppBar(title: Text(viewLocale.title)),
         body: ListView(
@@ -65,6 +69,22 @@ final class SettingsView extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  void _handleSyncNowState(BuildContext context, SyncNowState state) {
+    final locale = context.l10n;
+    final message = switch (state) {
+      SyncNowIdleState() || SyncNowRunningState() => null,
+      SyncNowDoneState(needsAttention: 0) => locale.auth.syncDone,
+      SyncNowDoneState(:final needsAttention) => locale.auth.syncNeedsAttention(needsAttention),
+      SyncNowErrorState(:final failure) => failure.getMessage(locale),
+    };
+    if (message == null) return;
+
+    // Replaces the last result rather than queueing behind it: a second tap answers at once.
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _handleSignOutState(BuildContext context, SignOutState state) async {

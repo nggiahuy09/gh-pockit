@@ -26,6 +26,9 @@ abstract class GPLocaleBaseAuth {
   String get syncTitle;
   String get syncSignedOutBody;
   String syncSignedInBody(String email);
+  String get syncNow;
+  String get syncDone;
+  String syncNeedsAttention(int count);
   String get signOut;
   String get signOutBlockedTitle;
   String signOutBlockedBody(int count);

@@ -10,6 +10,9 @@ final class GPLocaleEnError implements GPLocaleBaseError {
   String get timeout => 'The request timed out.';
 
   @override
+  String get server => 'The server is having trouble. Try again in a few minutes.';
+
+  @override
   String get authentication => 'Your session has expired. Please sign in again.';
 
   @override

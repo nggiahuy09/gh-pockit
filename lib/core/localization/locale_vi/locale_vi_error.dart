@@ -10,6 +10,9 @@ final class GPLocaleViError implements GPLocaleBaseError {
   String get timeout => 'Yêu cầu đã quá thời gian chờ.';
 
   @override
+  String get server => 'Máy chủ đang gặp sự cố. Hãy thử lại sau vài phút.';
+
+  @override
   String get authentication => 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
 
   @override

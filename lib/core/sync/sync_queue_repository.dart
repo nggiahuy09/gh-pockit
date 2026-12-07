@@ -17,7 +17,8 @@ abstract interface class GPSyncQueueRepository {
   Future<int> enqueueAll(List<GPSyncEnqueue> writes);
 
   /// Pending and due, oldest first, and only each entity's oldest mutation left: a conflicted or failed one holds the entity's later ones
-  /// until it is resolved. A row this build cannot read is marked failed and left out.
+  /// until it is resolved. A transaction whose account or category `create` is queued but cannot go now (failed, conflicted, in flight,
+  /// not due) is left out too. A row this build cannot read is marked failed and left out.
   Future<List<GPSyncMutation>> getReadyMutations({int limit});
 
   /// Counts the attempt and marks it in flight, before the request leaves. Send exactly what this returns: a write that folded into the
@@ -27,6 +28,14 @@ abstract interface class GPSyncQueueRepository {
 
   /// The server applied it: the mutation is deleted (golden rule 6).
   Future<void> complete(String id);
+
+  /// [complete] for an answered push, in one transaction with what the answer changes locally (ADR-0009, ADR-0044): the entity's row takes
+  /// [serverVersion], and, when nothing else of it is queued, [serverUpdatedAt] and `synced`. A later write still queued is rebased onto
+  /// [serverVersion] instead. Only a mutation in flight is settled.
+  Future<void> acknowledge(String id, {required int serverVersion, required DateTime serverUpdatedAt});
+
+  /// Entities of [entityType] whose `create` is still queued, in any state: the server may not have the row yet.
+  Future<Set<String>> entityIdsAwaitingCreate(GPSyncEntityType entityType);
 
   /// Back to pending, due at [nextAttemptAt]; the attempt was already counted by [markSending].
   Future<void> scheduleRetry(String id, {required DateTime nextAttemptAt, required String errorCode});
@@ -41,4 +50,9 @@ abstract interface class GPSyncQueueRepository {
 
   /// Entities with any mutation left, whatever its state: each one is a change the server may not have.
   Future<int> countUnsyncedEntities();
+
+  /// Fires when a new mutation is queued. A fold into an unsent one and every write the push makes do not fire it, so a sync never triggers
+  /// itself. It may fire before the enclosing transaction commits; a read it starts waits for that transaction (one connection), so it sees
+  /// the row only once committed, and never after a rollback.
+  Stream<void> watchEnqueued();
 }

@@ -6,6 +6,7 @@ import 'package:ghpockit/app/router/app_shell.dart';
 import 'package:ghpockit/app/router/routes.dart';
 import 'package:ghpockit/core/error/result.dart';
 import 'package:ghpockit/core/localization/locale.dart';
+import 'package:ghpockit/core/sync/sync_scheduler.dart';
 import 'package:ghpockit/features/auth/domain/entities/auth_status.dart';
 import 'package:ghpockit/features/auth/domain/entities/user_entity.dart';
 import 'package:ghpockit/features/auth/domain/repositories/auth_repository.dart';
@@ -17,6 +18,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../helpers/fake_auth_repository.dart';
 import '../../helpers/fake_device_owner_repository.dart';
+import '../../helpers/fake_sync_scheduler.dart';
 import '../../helpers/localization_harness.dart';
 import '../../helpers/shell_harness.dart';
 
@@ -43,7 +45,8 @@ void main() {
     await getIt.unregister<AuthRepository>();
     getIt
       ..registerSingleton<AuthRepository>(_auth)
-      ..registerSingleton<DeviceOwnerRepository>(_owners = FakeDeviceOwnerRepository(ownerId: _user.id));
+      ..registerSingleton<DeviceOwnerRepository>(_owners = FakeDeviceOwnerRepository(ownerId: _user.id))
+      ..registerSingleton<GPSyncScheduler>(FakeSyncScheduler());
   });
 
   tearDown(getIt.reset);

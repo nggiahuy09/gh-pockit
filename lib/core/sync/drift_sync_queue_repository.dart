@@ -29,13 +29,23 @@ final class GPDriftSyncQueueRepository implements GPSyncQueueRepository {
   /// Only the oldest mutation left for each entity: a later one sent while an earlier one waits could be applied first, and the earlier
   /// then lands on top of it (ADR-0044). By rowid, the queue order, which a clock set back cannot reorder. Due first, then queue order: the
   /// status index already ends with the rowid, so this order needs no sort and the LIMIT stops early, even with a claimed 50k due at once.
+  /// A transaction whose parent cannot go now is left out, or a parent refused for good would fill every window (ADR-0047, Amended).
   static const readySql =
       '''
 SELECT * FROM sync_mutations m
 WHERE m.status = 'pending' AND m.next_attempt_at <= ?1
   AND NOT EXISTS (SELECT 1 FROM sync_mutations e WHERE e.entity_type = m.entity_type AND e.entity_id = m.entity_id AND e.rowid < m.rowid $_holdsEntity)
+  AND (m.entity_type <> 'transaction' OR NOT EXISTS ($_parentCannotGo))
 ORDER BY m.next_attempt_at, m.rowid
 LIMIT ?2''';
+
+  /// A queued `create` of the transaction's account, destination or category that this read could not return: failed, conflicted, in
+  /// flight, or not due. Sent alone, the child would be refused on the server's foreign key, and that refusal is final.
+  static const _parentCannotGo = r'''
+SELECT 1 FROM sync_mutations p
+WHERE p.operation = 'create' AND NOT (p.status = 'pending' AND p.next_attempt_at <= ?1)
+  AND ((p.entity_type = 'account' AND p.entity_id IN (json_extract(m.payload_json, '$.account_id'), json_extract(m.payload_json, '$.destination_account_id')))
+    OR (p.entity_type = 'category' AND p.entity_id = json_extract(m.payload_json, '$.category_id')))''';
 
   /// Whether an older mutation of the same entity is still in the queue, in any state.
   static const olderOfEntitySql =
@@ -54,6 +64,9 @@ SELECT EXISTS (
   static const unreadableRowCode = 'unreadable_row';
 
   static const defaultReadyLimit = 50;
+
+  /// `TransactionDao.syncedSyncStatus`, which core cannot import; a test pins the two together.
+  static const syncedSyncStatus = 'synced';
 
   $SyncMutationsTableTable get _table => _database.syncMutationsTable;
 
@@ -167,6 +180,64 @@ SELECT EXISTS (
   Future<void> complete(String id) => (_database.delete(_table)..where((t) => t.id.equals(id))).go();
 
   @override
+  Future<void> acknowledge(String id, {required int serverVersion, required DateTime serverUpdatedAt}) {
+    return _database.transaction(() async {
+      final row = await (_database.select(_table)..where((t) => t.id.equals(id) & t.status.equals(GPSyncMutationStatus.processing.storageValue))).getSingleOrNull();
+      if (row == null) return;
+
+      await (_database.delete(_table)..where((t) => t.id.equals(id))).go();
+      final entityType = GPSyncEntityType.fromStorage(row.entityType);
+      // A row this build reads was marked failed before it could be sent, so a sent one always maps.
+      if (entityType == null) return;
+
+      // At most one: only the entity's oldest mutation is ever sent, and it stays unattempted until this one leaves (ADR-0044).
+      final later = await _database
+          .customSelect(unattemptedSql, variables: [Variable.withString(row.entityType), Variable.withString(row.entityId)], readsFrom: {_table})
+          .getSingleOrNull();
+      if (later != null) {
+        switch (_table.map(later.data).toDomain()) {
+          case GPMappedSyncMutation(:final mutation):
+            await (_database.update(_table)..where((t) => t.id.equals(mutation.id))).write(mutation.rebasedOn(serverVersion).toFoldPatch());
+          case GPUnmappableSyncMutationRow(:final reason):
+            await _markUnreadable(later.read<String>('id'), reason);
+        }
+      }
+
+      // The row keeps its own updated_at while a later local write waits: that write is newer than the stamp answering this one.
+      final settled = later == null;
+      final stampedAt = serverUpdatedAt.millisecondsSinceEpoch;
+      switch (entityType) {
+        case GPSyncEntityType.account:
+          await (_database.update(_database.accountsTable)..where((t) => t.id.equals(row.entityId))).write(
+            AccountsTableCompanion(version: Value(serverVersion), updatedAt: settled ? Value(stampedAt) : const Value.absent()),
+          );
+        case GPSyncEntityType.category:
+          await (_database.update(_database.categoriesTable)..where((t) => t.id.equals(row.entityId))).write(
+            CategoriesTableCompanion(version: Value(serverVersion), updatedAt: settled ? Value(stampedAt) : const Value.absent()),
+          );
+        case GPSyncEntityType.transaction:
+          await (_database.update(_database.transactionsTable)..where((t) => t.id.equals(row.entityId))).write(
+            TransactionsTableCompanion(
+              version: Value(serverVersion),
+              updatedAt: settled ? Value(stampedAt) : const Value.absent(),
+              syncStatus: settled ? const Value(syncedSyncStatus) : const Value.absent(),
+            ),
+          );
+      }
+    });
+  }
+
+  @override
+  Future<Set<String>> entityIdsAwaitingCreate(GPSyncEntityType entityType) async {
+    final rows =
+        await (_database.selectOnly(_table, distinct: true)
+              ..addColumns([_table.entityId])
+              ..where(_table.entityType.equals(entityType.storageValue) & _table.operation.equals(GPSyncOperation.create.storageValue)))
+            .get();
+    return {for (final row in rows) row.read(_table.entityId)!};
+  }
+
+  @override
   Future<void> scheduleRetry(String id, {required DateTime nextAttemptAt, required String errorCode}) => _settleInFlight(
     id,
     SyncMutationsTableCompanion(
@@ -198,6 +269,9 @@ SELECT EXISTS (
     final row = await _database.customSelect(countUnsyncedEntitiesSql, readsFrom: {_table}).getSingle();
     return row.read<int>('entities');
   }
+
+  @override
+  Stream<void> watchEnqueued() => _database.tableUpdates(TableUpdateQuery.onTable(_table, limitUpdateKind: UpdateKind.insert)).map((_) {});
 
   /// Only a mutation in flight has an answer to settle; any other is left alone.
   Future<void> _settleInFlight(String id, SyncMutationsTableCompanion patch) =>
