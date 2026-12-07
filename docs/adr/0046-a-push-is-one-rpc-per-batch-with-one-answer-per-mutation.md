@@ -137,4 +137,4 @@ version for nothing.
 and keep the first device's name and tombstone; an untouched seed and a resent create are applied at version 1 with no write. Against the
 old function those six fail, and four of them are the bug. `FakeSyncRemote` follows the same rule; two engine tests cover it.
 
-**Needs** `supabase db push --remote` to reach dev.
+**On dev** since 2026-12-06 (`supabase db push --remote`, run by the owner): frozen from here.

@@ -1940,7 +1940,27 @@ created_at`; `isUnattempted`; `coalescedWith(operation, payload)` giữ id / key
       khi mất câu trả lời và seed y hệt vẫn `applied`, giờ không đổi version vô cớ nữa.
 - [x] `FakeSyncRemote` theo đúng luật mới. Test: queue +5, engine +4, pgTAP +4 (sửa 2). **Có cắn:** bỏ lọc → 7 đỏ; lại dừng khi lô rỗng → 1
       đỏ; fake ghi đè → 1 đỏ; hàm cũ → 6 pgTAP đỏ. Format / analyze sạch; 1468 xanh + 1 skip; server 126 xanh.
-- **Bạn chạy:** `supabase db push --remote` để migration lên dev (từ đó nó đóng băng).
+- [x] **Lên dev (06/12, bạn chạy):** `supabase db push --remote`; `migration list --linked` khớp cả 6 — từ giờ migration này đóng băng.
+
+### W14 Flex — nối engine vào app, đăng xuất chờ sync (06/12, ADR-0049)
+
+- [x] **`GPSyncScheduler`** (`core/sync/`, chỉ khi config remote): `request(reason)` / `whenIdle()`. Yêu cầu đến khi một chu kỳ đang chạy →
+      **một** chu kỳ nữa ngay sau, mọi yêu cầu trong lúc đó dùng chung — chu kỳ đang chạy có thể đã đọc lần cuối trước lần ghi vừa xin.
+      Không debounce (không timer phải giả trong test).
+- [x] **Bốn trigger:**
+  - `appStarted` ở `bootstrap`, sau restore / claim / backfill;
+  - `appResumed` qua `AppLifecycleListener`;
+  - `mutationCreated` qua `GPSyncQueueRepository.watchEnqueued()` — thông báo **insert** của Drift trên `sync_mutations`. Fold và mọi ghi
+    của push là update / delete nên chu kỳ không tự kích mình. Thông báo có thể bắn trước khi transaction commit; an toàn vì một kết nối —
+    lần đọc nó khởi động chờ transaction, không thấy dòng bị rollback (có test);
+  - `manualRefresh`: nút **Đồng bộ ngay** trên thẻ sync ở Settings → `SyncNowBloc` → `SyncNowUseCase` (số thay đổi conflict + bị từ chối;
+    chu kỳ dừng sớm → `GPFailure` của nó). Snackbar thay kết quả trước chứ không xếp hàng.
+- [x] **Đăng xuất chờ, không huỷ** (việc dời từ W13): `SignOutUseCase` chờ `whenIdle()` rồi mới đếm và xoá. Huỷ request không hoàn tác được
+      gì — nó có thể đã tới server.
+- [x] Test (+18): scheduler 6, queue +2, use case +4, bloc 4, Settings 2; `auth_routes_test` / `sign_out_bloc_test` đăng ký scheduler giả.
+      **Có cắn:** bỏ chu kỳ chung → 2 đỏ; bỏ chờ → 1 đỏ; bỏ lọc insert → 1 đỏ. Format / analyze sạch; 1486 xanh + 1 skip.
+- **Chưa / cho sau:** chưa có gì đánh thức scheduler đúng lúc hết hạn retry (30 s / 30 phút) — lần resume / ghi / bấm sau mới gửi; timer
+  đi cùng backoff ở W19. Chưa chạy trên máy thật — đó là manual test (dòng Flex). Hộp xác nhận đăng xuất kèm số vẫn để sau.
 
 ## W15 · 14–20/12 🔴 Pull
 
