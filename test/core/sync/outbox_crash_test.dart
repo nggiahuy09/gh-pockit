@@ -244,4 +244,7 @@ final class _CrashingQueue implements GPSyncQueueRepository {
 
   @override
   Future<int> countUnsyncedEntities() => _inner.countUnsyncedEntities();
+
+  @override
+  Stream<void> watchEnqueued() => _inner.watchEnqueued();
 }

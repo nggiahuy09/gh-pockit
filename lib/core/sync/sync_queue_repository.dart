@@ -50,4 +50,9 @@ abstract interface class GPSyncQueueRepository {
 
   /// Entities with any mutation left, whatever its state: each one is a change the server may not have.
   Future<int> countUnsyncedEntities();
+
+  /// Fires when a new mutation is queued. A fold into an unsent one and every write the push makes do not fire it, so a sync never triggers
+  /// itself. It may fire before the enclosing transaction commits; a read it starts waits for that transaction (one connection), so it sees
+  /// the row only once committed, and never after a rollback.
+  Stream<void> watchEnqueued();
 }

@@ -468,6 +468,56 @@ void main() {
     });
   });
 
+  group('watchEnqueued', () {
+    test('fires for a new mutation, never for a fold or a push: a sync must never trigger itself', () async {
+      var fired = 0;
+      final subscription = queue.watchEnqueued().listen((_) => fired++);
+      addTearDown(subscription.cancel);
+
+      final first = await write('tx-1', GPSyncOperation.create);
+      await pumpEventQueue();
+      expect(fired, 1);
+
+      await write('tx-1', GPSyncOperation.update);
+      await queue.markSending(first.id);
+      await queue.scheduleRetry(first.id, nextAttemptAt: _start, errorCode: 'network');
+      await queue.markSending(first.id);
+      await queue.acknowledge(first.id, serverVersion: 1, serverUpdatedAt: _start);
+      await pumpEventQueue();
+      expect(fired, 1);
+
+      await queue.enqueueAll([
+        for (final id in ['tx-4', 'tx-5']) (entityType: GPSyncEntityType.transaction, entityId: id, operation: GPSyncOperation.create, payload: <String, Object?>{'id': id}),
+      ]);
+      await pumpEventQueue();
+      expect(fired, 2, reason: 'a whole claim fires once');
+    });
+
+    test('a read it starts sees the mutation only once its transaction commits, and nothing after a rollback', () async {
+      final reads = <Future<List<String>>>[];
+      final subscription = queue.watchEnqueued().listen((_) => reads.add(queue.getReadyMutations().then((ready) => [for (final m in ready) m.entityId])));
+      addTearDown(subscription.cancel);
+
+      await expectLater(
+        db.transaction(() async {
+          await write('tx-1', GPSyncOperation.create);
+          await pumpEventQueue();
+          throw StateError('the entity write failed');
+        }),
+        throwsStateError,
+      );
+      await db.transaction(() async {
+        await write('tx-2', GPSyncOperation.create);
+        await pumpEventQueue();
+        expect(reads, isNotEmpty, reason: 'fired inside the transaction, before its commit');
+      });
+
+      final seen = await Future.wait(reads);
+      expect(seen.expand((ids) => ids), everyElement('tx-2'), reason: 'never the rolled-back row, and tx-2 only after its commit');
+      expect(seen.last, ['tx-2']);
+    });
+  });
+
   group('countUnsyncedEntities', () {
     test('counts each entity once, whatever state its mutations are in', () async {
       expect(await queue.countUnsyncedEntities(), 0);

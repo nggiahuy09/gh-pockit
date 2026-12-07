@@ -270,6 +270,9 @@ SELECT EXISTS (
     return row.read<int>('entities');
   }
 
+  @override
+  Stream<void> watchEnqueued() => _database.tableUpdates(TableUpdateQuery.onTable(_table, limitUpdateKind: UpdateKind.insert)).map((_) {});
+
   /// Only a mutation in flight has an answer to settle; any other is left alone.
   Future<void> _settleInFlight(String id, SyncMutationsTableCompanion patch) =>
       (_database.update(_table)..where((t) => t.id.equals(id) & t.status.equals(GPSyncMutationStatus.processing.storageValue))).write(patch);
