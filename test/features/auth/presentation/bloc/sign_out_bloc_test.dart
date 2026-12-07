@@ -2,12 +2,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ghpockit/app/di/injector.dart';
 import 'package:ghpockit/core/error/failure.dart';
 import 'package:ghpockit/core/error/result.dart';
+import 'package:ghpockit/core/sync/sync_scheduler.dart';
 import 'package:ghpockit/features/auth/domain/repositories/auth_repository.dart';
 import 'package:ghpockit/features/auth/domain/repositories/device_owner_repository.dart';
 import 'package:ghpockit/features/auth/presentation/bloc/sign_out_bloc.dart';
 
 import '../../../../helpers/fake_auth_repository.dart';
 import '../../../../helpers/fake_device_owner_repository.dart';
+import '../../../../helpers/fake_sync_scheduler.dart';
 
 late FakeAuthRepository _auth;
 late FakeDeviceOwnerRepository _owners;
@@ -30,7 +32,8 @@ void main() {
     _owners = FakeDeviceOwnerRepository(ownerId: 'u-1');
     getIt
       ..registerSingleton<AuthRepository>(_auth)
-      ..registerSingleton<DeviceOwnerRepository>(_owners);
+      ..registerSingleton<DeviceOwnerRepository>(_owners)
+      ..registerSingleton<GPSyncScheduler>(FakeSyncScheduler());
   });
 
   tearDown(getIt.reset);

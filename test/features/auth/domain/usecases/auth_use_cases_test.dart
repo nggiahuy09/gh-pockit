@@ -1,25 +1,34 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghpockit/core/domain/use_case.dart';
 import 'package:ghpockit/core/error/failure.dart';
 import 'package:ghpockit/core/error/result.dart';
+import 'package:ghpockit/core/sync/sync_engine.dart';
+import 'package:ghpockit/core/sync/sync_reason.dart';
 import 'package:ghpockit/features/auth/domain/entities/auth_status.dart';
 import 'package:ghpockit/features/auth/domain/entities/user_entity.dart';
 import 'package:ghpockit/features/auth/domain/usecases/restore_session_use_case.dart';
 import 'package:ghpockit/features/auth/domain/usecases/sign_in_use_case.dart';
 import 'package:ghpockit/features/auth/domain/usecases/sign_out_use_case.dart';
 import 'package:ghpockit/features/auth/domain/usecases/sign_up_use_case.dart';
+import 'package:ghpockit/features/auth/domain/usecases/sync_now_use_case.dart';
 import 'package:ghpockit/features/auth/domain/usecases/watch_auth_status_use_case.dart';
 
 import '../../../../helpers/fake_auth_repository.dart';
 import '../../../../helpers/fake_device_owner_repository.dart';
+import '../../../../helpers/fake_sync_scheduler.dart';
 
 void main() {
   late FakeAuthRepository repository;
   late FakeDeviceOwnerRepository owners;
+  late FakeSyncScheduler sync;
 
   setUp(() {
     repository = FakeAuthRepository();
     owners = FakeDeviceOwnerRepository();
+    sync = FakeSyncScheduler();
   });
 
   group('SignInUseCase', () {
@@ -74,7 +83,7 @@ void main() {
     test('nothing unsynced: wipes the device, then signs out', () async {
       owners.ownerId = 'u-1';
 
-      expect(await SignOutUseCase(repository, owners).execute(const GPNoInput()), const GPOk<void>(null));
+      expect(await SignOutUseCase(repository, owners, sync).execute(const GPNoInput()), const GPOk<void>(null));
       expect(owners.releases, 1);
       expect(repository.signOutCalls, 1);
     });
@@ -82,7 +91,7 @@ void main() {
     test('unsynced changes refuse it: nothing wiped, still signed in', () async {
       owners.unsyncedResult = const GPOk(3);
 
-      expect(await SignOutUseCase(repository, owners).execute(const GPNoInput()), const GPErr<void>(GPValidationFailure(GPValidationCode.signOutUnsyncedChanges)));
+      expect(await SignOutUseCase(repository, owners, sync).execute(const GPNoInput()), const GPErr<void>(GPValidationFailure(GPValidationCode.signOutUnsyncedChanges)));
       expect(owners.releases, 0);
       expect(repository.signOutCalls, 0);
     });
@@ -90,14 +99,28 @@ void main() {
     test('a wipe that fails keeps the session', () async {
       owners.releaseResult = const GPErr(GPDatabaseFailure());
 
-      expect(await SignOutUseCase(repository, owners).execute(const GPNoInput()), const GPErr<void>(GPDatabaseFailure()));
+      expect(await SignOutUseCase(repository, owners, sync).execute(const GPNoInput()), const GPErr<void>(GPDatabaseFailure()));
       expect(repository.signOutCalls, 0);
+    });
+
+    test('waits out a sync in flight before it counts: that batch is still queued until answered (ADR-0049)', () async {
+      sync.running = Completer<void>();
+      owners.unsyncedResult = const GPOk(0);
+
+      final signingOut = SignOutUseCase(repository, owners, sync).execute(const GPNoInput());
+      await pumpEventQueue();
+      expect(sync.idleWaits, 1);
+      expect(owners.releases, 0, reason: 'nothing wiped while the cycle runs');
+
+      sync.running!.complete();
+      expect(await signingOut, const GPOk<void>(null));
+      expect(owners.releases, 1);
     });
 
     test('a count that fails refuses it', () async {
       owners.unsyncedResult = const GPErr(GPDatabaseFailure());
 
-      expect(await SignOutUseCase(repository, owners).execute(const GPNoInput()), const GPErr<void>(GPDatabaseFailure()));
+      expect(await SignOutUseCase(repository, owners, sync).execute(const GPNoInput()), const GPErr<void>(GPDatabaseFailure()));
       expect(owners.releases, 0);
     });
   });
@@ -117,6 +140,27 @@ void main() {
     repository.statuses.add(const AuthSignedOut());
 
     expect(await first, const AuthSignedOut());
+  });
+
+  group('SyncNowUseCase (ADR-0049)', () {
+    test('asks for a manual cycle and answers how many changes need a look', () async {
+      sync.report = const GPSyncReport(applied: 4, conflicts: 1, rejected: 2);
+
+      expect(await SyncNowUseCase(sync).execute(const GPNoInput()), const GPOk(3));
+      expect(sync.requests, [GPSyncReason.manualRefresh]);
+    });
+
+    test('a cycle that stopped early answers its failure', () async {
+      sync.report = const GPSyncReport(applied: 1, retried: 2, failure: GPNetworkFailure());
+
+      expect(await SyncNowUseCase(sync).execute(const GPNoInput()), const GPErr<int>(GPNetworkFailure()));
+    });
+
+    test('a local database error is a database failure, not a crash', () async {
+      sync.error = const FileSystemException('disk I/O error');
+
+      expect(await SyncNowUseCase(sync).execute(const GPNoInput()), const GPErr<int>(GPDatabaseFailure()));
+    });
   });
 
   group('claim after sign-in (ADR-0040)', () {
